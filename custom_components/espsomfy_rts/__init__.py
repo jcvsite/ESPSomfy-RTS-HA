@@ -64,7 +64,9 @@ async def async_setup(hass: HomeAssistant, _config: dict) -> bool:
         await hass.http.async_register_static_paths(
             [StaticPathConfig(url_path, str(images), False)]
         )
-    except Exception:  # noqa: BLE001 - fall back for older HA
+    except (ImportError, AttributeError):
+        # HA before 2024.7 has no async_register_static_paths. Only those
+        # errors fall back; a real registration error is no longer hidden.
         hass.http.register_static_path(url_path, str(images), cache_headers=False)
     _IMAGES_REGISTERED = True
 
@@ -119,6 +121,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await async_setup(hass, {})
     api = ESPSomfyAPI(hass, entry.entry_id, entry.data)
     controller = ESPSomfyController(entry.entry_id, hass, api)
+    # Platforms read the controller from runtime_data; the domain dict stays
+    # for the services, which look across all configured hubs.
+    entry.runtime_data = controller
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = controller
     await api.get_initial()
     if not api.is_configured:
@@ -165,16 +170,22 @@ async def async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
-    controller: ESPSomfyController = hass.data[DOMAIN].get(entry.entry_id)
-    if controller is not None:
+    controller: ESPSomfyController | None = hass.data.get(DOMAIN, {}).get(
+        entry.entry_id
+    )
+    if controller is None:
+        return True
+    unload_ok = True
+    if controller.api.is_configured:
+        unload_ok = await hass.config_entries.async_unload_platforms(
+            entry, PLATFORMS
+        )
+    # Close the socket only once the platforms are gone: a failed unload
+    # used to leave the entry running with a dead socket.
+    if unload_ok:
         await controller.ws_close()
-        if controller.api.is_configured:
-            if unload_ok := await hass.config_entries.async_unload_platforms(
-                entry, PLATFORMS
-            ):
-                hass.data[DOMAIN].pop(entry.entry_id)
-            return unload_ok
-    return True
+        hass.data[DOMAIN].pop(entry.entry_id, None)
+    return unload_ok
 
 
 async def async_remove_config_entry_device(

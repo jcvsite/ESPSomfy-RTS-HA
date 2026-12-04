@@ -12,7 +12,6 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
-    DOMAIN,
     EVT_CONNECTED,
     EVT_FIXEDCODEREMOVED,
     EVT_FIXEDCODESTATE,
@@ -31,7 +30,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up shades for the shade controller."""
-    controller = hass.data[DOMAIN][config_entry.entry_id]
+    controller = config_entry.runtime_data
     new_entities = []
     known_invert_ids: set[int] = set()
     data = controller.api.get_config()
@@ -276,7 +275,7 @@ class ESPSomfyBinarySwitch(ESPSomfyEntity, SwitchEntity):
             self.async_write_ha_state()
         elif (
             "position" in self._controller.data
-            and self._controller.data["shadeId"] == self._shade_id
+            and self._controller.data.get("shadeId") == self._shade_id
         ):
             self._attr_is_on = bool((int(self._controller.data["position"])) > 0)
             self.async_write_ha_state()

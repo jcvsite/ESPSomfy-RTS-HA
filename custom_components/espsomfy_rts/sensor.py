@@ -22,7 +22,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN, EVT_CONNECTED, EVT_ETHERNET, EVT_MEMSTATUS, EVT_WIFISTRENGTH
+from .const import EVT_CONNECTED, EVT_ETHERNET, EVT_MEMSTATUS, EVT_WIFISTRENGTH
 from .controller import ESPSomfyController
 from .entity import ESPSomfyEntity
 
@@ -45,7 +45,7 @@ async def async_setup_entry(
 ) -> None:
     """Set up shades for the shade controller."""
 
-    controller = hass.data[DOMAIN][config_entry.entry_id]
+    controller = config_entry.runtime_data
     new_entities = []
     data = controller.api.get_config()
     if "serverId" in data:

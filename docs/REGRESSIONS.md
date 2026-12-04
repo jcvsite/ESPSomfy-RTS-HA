@@ -37,6 +37,22 @@ PIN or password set.
    the update succeeds; the log shows one "logging in again".
 4. Hub without a PIN/password: everything works, no login attempts.
 
+## R5 — Review findings H7/H8 (2026-12-04, before 2.6.3)
+
+The one test before release, on current firmware (v3.4.5):
+
+1. Install `main` (HACS → Redownload, or copy `custom_components/espsomfy_rts`), restart
+   HA → no errors or warnings from `espsomfy_rts` in the log; hub, shades, groups,
+   rooms appear as before.
+2. Move a cover from HA, and with the physical remote → both show the new position in HA.
+3. Reload the integration (Settings → Devices → ESPSomfy RTS → ⋮ → Reload) → entities
+   come back, no "socket" errors in the log.
+4. Firmware update entity shows the installed version; no divide-by-zero in the log.
+5. Unplug the hub for 2 minutes → entities go unavailable within ~30 s per request, no
+   tight reconnect loop in the log; plug it back → entities return.
+6. Optional: Settings → Devices → Add → if the hub is found by SSDP it is shown as
+   already configured (no duplicate entry).
+
 ## R3 — Verified hub identity (after firmware with protocol v1 ships)
 
 Automated: `python -m pytest tests` (signature checks). With the firmware:

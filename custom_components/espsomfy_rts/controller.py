@@ -74,6 +74,13 @@ from .identity import new_nonce, verify_identity_proof
 _LOGGER = logging.getLogger(__name__)
 logging.getLogger("websocket").setLevel(logging.CRITICAL)
 
+_COORDINATOR_TAKES_ENTRY = (
+    "config_entry" in inspect.signature(DataUpdateCoordinator.__init__).parameters
+)
+
+# Per-request limit for calls to the hub (aiohttp's default is 5 minutes).
+_REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
+
 # HA 2026.12+ links child devices by registry device id (`via_device_id`); the
 # identifier tuple `via_device` is deprecated and stops working in 2027.8.0.
 # Older HA (down to hacs.json's minimum) only knows `via_device`.
@@ -244,6 +251,13 @@ class ESPSomfyController(DataUpdateCoordinator):
         self, config_entry_id, hass: HomeAssistant, api: ESPSomfyAPI
     ) -> None:
         """Initialize data coordinator."""
+        # HA 2024.11+ takes the config entry explicitly; relying on the implicit
+        # context lookup is deprecated. Older HA doesn't know the argument.
+        extra: dict[str, Any] = {}
+        if _COORDINATOR_TAKES_ENTRY:
+            extra["config_entry"] = hass.config_entries.async_get_entry(
+                config_entry_id
+            )
         super().__init__(
             hass,
             _LOGGER,
@@ -251,6 +265,7 @@ class ESPSomfyController(DataUpdateCoordinator):
             name=DOMAIN,
             # The setting below is only for polling.
             # update_interval=timedelta(seconds=5),
+            **extra,
         )
         self.config_entry_id = config_entry_id
         self.api = api
@@ -850,13 +865,15 @@ class ESPSomfyAPI:
         new_ver = cver
         if "fwVersion" in data:
             new_ver = data["fwVersion"]
-            if "name" in new_ver:
+            # fwVersion/latest may be an object {"name": ...} or a plain value;
+            # `"name" in` on a string or number misbehaved or raised TypeError.
+            if isinstance(new_ver, dict) and "name" in new_ver:
                 new_ver = new_ver["name"]
         elif "version" in data:
             new_ver = data["version"]
         if "latest" in data:
             latest_ver = data["latest"]
-            if "name" in latest_ver:
+            if isinstance(latest_ver, dict) and "name" in latest_ver:
                 latest_ver = latest_ver["name"]
             self._config["latest"] = latest_ver
         if "checkForUpdate" in data:
@@ -890,7 +907,7 @@ class ESPSomfyAPI:
     async def check_address(self, url) -> bool:
         """Send a head to a url to check if it exists."""
         try:
-            async with self._session.get(url) as resp:
+            async with self._session.get(url, timeout=_REQUEST_TIMEOUT) as resp:
                 if resp.status == 200:
                     return True
         except Exception:  # noqa: BLE001
@@ -936,7 +953,10 @@ class ESPSomfyAPI:
             return False
 
     def get_backups(self) -> list[str] | None:
-        """Get a list of all the available backups."""
+        """Get a list of all the available backups.
+
+        Blocking file I/O: call via hass.async_add_executor_job (no callers yet).
+        """
         f: list[str] = []
         if not os.path.exists(self.backup_dir):
             return None
@@ -1048,6 +1068,17 @@ class ESPSomfyAPI:
                 return bool(self._headers.get("apikey"))
             self._last_relogin = now
             _LOGGER.debug("ESPSomfy RTS answered 401; logging in again")
+            if not any(self._stored_credentials().values()):
+                # The hub now requires a login (PIN/password set on the device,
+                # firmware enforcing it) but HA was set up without one: ask.
+                _LOGGER.warning(
+                    "ESPSomfy RTS requires a login; starting re-authentication"
+                )
+                if entry := self.hass.config_entries.async_get_entry(
+                    self._config_entry_id
+                ):
+                    entry.async_start_reauth(self.hass)
+                return False
             return await self._login_stored()
 
     @contextlib.asynccontextmanager
@@ -1057,7 +1088,10 @@ class ESPSomfyAPI:
         The device's API key can change (e.g. a firmware update switching to a
         random token secret); without this HA would keep failing until reload.
         ``headers`` must be ``self._headers``: login updates it in place.
+        A hung device must not hold the radio lock for aiohttp's 5-minute
+        default, so requests time out after 30 s unless the caller says otherwise.
         """
+        kwargs.setdefault("timeout", _REQUEST_TIMEOUT)
         resp = await self._session.request(method, url, **kwargs)
         try:
             if resp.status == 401 and await self._relogin():
@@ -1102,7 +1136,9 @@ class ESPSomfyAPI:
     async def discover(self) -> Any | None:
         """Discover the device on the network."""
         url = f"{self._api_url}{API_DISCOVERY}"
-        async with self._session.get(url, headers=self._headers) as resp:
+        async with self._session.get(
+            url, headers=self._headers, timeout=_REQUEST_TIMEOUT
+        ) as resp:
             if resp.status == 200:
                 data = await resp.json()
                 self.apply_data(data)
@@ -1403,7 +1439,7 @@ class ESPSomfyAPI:
     async def login(self, data):
         """Log in to the ESPSomfy hardware device."""
         async with self._session.put(
-            f"{self._api_url}{API_LOGIN}", json=data
+            f"{self._api_url}{API_LOGIN}", json=data, timeout=_REQUEST_TIMEOUT
         ) as resp:
             if resp.status != 200:
                 _LOGGER.error("Error logging in: %s", await resp.text())
@@ -1448,7 +1484,9 @@ class ESPSomfyAPI:
             self._session = aiohttp_client.async_get_clientsession(self.hass)
             await self._login_stored()
             async with self._session.get(
-                f"{self._api_url}{API_DISCOVERY}", headers=self._headers
+                f"{self._api_url}{API_DISCOVERY}",
+                headers=self._headers,
+                timeout=_REQUEST_TIMEOUT,
             ) as resp:
                 if resp.status == 200:
                     data = await resp.json()
@@ -1464,7 +1502,8 @@ class ESPSomfyAPI:
                         self._configured = True
                 else:
                     _LOGGER.error(await resp.text())
-        except aiohttp.ClientError:
+        except (aiohttp.ClientError, TimeoutError):
+            # Older aiohttp raises a plain TimeoutError for the request timeout.
             pass
 
 

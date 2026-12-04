@@ -11,9 +11,10 @@ from homeassistant.components.update import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN, EVT_CONNECTED, EVT_FWSTATUS, EVT_UPDPROGRESS
+from .const import EVT_CONNECTED, EVT_FWSTATUS, EVT_UPDPROGRESS
 from .controller import ESPSomfyController
 from .entity import ESPSomfyEntity
 
@@ -24,7 +25,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up ESPSomfy RTS update based on a config entry."""
-    controller: ESPSomfyController = hass.data[DOMAIN][config_entry.entry_id]
+    controller: ESPSomfyController = config_entry.runtime_data
     data = controller.api.get_config()
     if "serverId" in data:
         async_add_entities([ESPSomfyRTSUpdateEntity(controller)])
@@ -88,12 +89,19 @@ class ESPSomfyRTSUpdateEntity(ESPSomfyEntity, UpdateEntity):
         elif self.controller.data["event"] == EVT_UPDPROGRESS:
             d = self.controller.data
             if "part" in d:
+                # A device payload with total 0 or missing fields must not
+                # crash the update entity.
+                try:
+                    loaded, total = int(d.get("loaded", 0)), int(d.get("total", 0))
+                except (TypeError, ValueError):
+                    loaded, total = 0, 0
+                pct = (loaded / total) * 100 if total > 0 else 0
                 if int(d["part"]) == 0:
                     self._app_progress = 0
-                    self._fw_progress = (int(d["loaded"]) / int(d["total"])) * 100
+                    self._fw_progress = pct
                 elif int(d["part"]) == 100:
                     self._fw_progress = 100
-                    self._app_progress = (int(d["loaded"]) / int(d["total"])) * 100
+                    self._app_progress = pct
                 self._total_progress = int((self._fw_progress + self._app_progress) / 2)
                 self.async_write_ha_state()
 
@@ -141,11 +149,15 @@ class ESPSomfyRTSUpdateEntity(ESPSomfyEntity, UpdateEntity):
         self, version: str | None, backup: bool, **kwargs: Any
     ) -> None:
         """Install an update."""
-        success = True
-        if backup:
-            success = await self._controller.create_backup()
-        if not success:
-            return
+        # Report failures in the UI instead of returning silently.
+        if backup and not await self._controller.create_backup():
+            raise HomeAssistantError(
+                "ESPSomfy RTS backup failed; firmware update not started"
+            )
         target = version or self.latest_version
-        if target:
-            await self.controller.update_firmware(target)
+        if not target:
+            raise HomeAssistantError("No ESPSomfy RTS firmware version to install")
+        if not await self.controller.update_firmware(target):
+            raise HomeAssistantError(
+                f"ESPSomfy RTS did not accept the firmware update to {target}"
+            )

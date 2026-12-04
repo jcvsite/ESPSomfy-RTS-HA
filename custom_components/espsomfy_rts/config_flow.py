@@ -5,12 +5,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 import logging
 from typing import Any
+from urllib.parse import urlparse
 
 import aiohttp
 import voluptuous as vol
 
 from homeassistant import config_entries
-from homeassistant.components import zeroconf
 from homeassistant.const import (
     CONF_HOST,
     CONF_NAME,
@@ -19,7 +19,6 @@ from homeassistant.const import (
     CONF_USERNAME,
 )
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.selector import (
     SelectSelector,
     SelectSelectorConfig,
@@ -45,6 +44,20 @@ from .controller import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# Newer HA moved these; keep working back to the HACS minimum (2024.6).
+try:
+    from homeassistant.config_entries import ConfigFlowResult
+except ImportError:  # HA < 2024.4
+    from homeassistant.data_entry_flow import FlowResult as ConfigFlowResult
+try:
+    from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
+except ImportError:  # HA < 2025.1
+    from homeassistant.components.zeroconf import ZeroconfServiceInfo
+try:
+    from homeassistant.helpers.service_info.ssdp import SsdpServiceInfo
+except ImportError:  # HA < 2025.1
+    from homeassistant.components.ssdp import SsdpServiceInfo
+
 # The ConfigFlow is only accessed when first setting up the integration.  This simply
 # collects the initial data from the user to determine whether the integration can
 # be installed.
@@ -56,16 +69,17 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         """Initialize."""
         self.controller: ESPSomfyController
-        self.zero_conf: zeroconf.ZeroconfServiceInfo
         self.server_id = None
         self.host = None
+        self._discovered_name = ""
+        self._discovered_model = ""
 
     @callback
     def _show_setup_form(
         self,
         user_input: dict[str, Any] | None = None,
         errors: dict[str, Any] | None = None,
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Show the setup form to the user."""
         host = user_input.get(CONF_HOST, self.host) if user_input else ""
         return self.async_show_form(
@@ -76,7 +90,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Handle the flow initialized by the user."""
 
         errors = {}
@@ -116,19 +130,54 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self._show_setup_form(user_input=user_input, errors=errors)
 
     async def async_step_zeroconf(
-        self, discovery_info: zeroconf.ZeroconfServiceInfo
-    ) -> FlowResult:
+        self, discovery_info: ZeroconfServiceInfo
+    ) -> ConfigFlowResult:
         """Handle zeroconf discovery."""
-        self.zero_conf = discovery_info
+        return await self._async_handle_discovery(
+            host=discovery_info.host,
+            server_id=discovery_info.properties.get("serverId", ""),
+            name=discovery_info.hostname,
+            model=discovery_info.properties.get("model", ""),
+        )
 
-        # Check if already configured
-        self.server_id = discovery_info.properties.get("serverId", "")
-        # This was part of PR#54 and was incorrect the server id is simply the chip id of the ESP32 but could
-        # be replicated by other items.  If this server id is already configured then we do not want
-        # to add the device again.  Since the unique id contains the server id this will always be the same
-        # as identified by the chip id on the ESP32.
-        # await self.async_set_unique_id(f"{self.server_id}")
-        self.host = discovery_info.host
+    async def async_step_ssdp(
+        self, discovery_info: SsdpServiceInfo
+    ) -> ConfigFlowResult:
+        """Handle SSDP discovery (declared in the manifest).
+
+        SSDP carries no serverId, so ask the device for it.
+        """
+        host = urlparse(discovery_info.ssdp_location or "").hostname
+        if not host:
+            return self.async_abort(reason="no_devices_found")
+        api = ESPSomfyAPI(self.hass, 0, {CONF_HOST: host})
+        try:
+            await api.discover()
+        except (
+            DiscoveryError,
+            aiohttp.ClientError,
+            TimeoutError,
+            KeyError,
+            ValueError,
+        ):
+            return self.async_abort(reason="no_devices_found")
+        return await self._async_handle_discovery(
+            host=host,
+            server_id=api.server_id or "",
+            name=api.deviceName or host,
+            model=api.model or "",
+        )
+
+    async def _async_handle_discovery(
+        self, host: str, server_id: str, name: str, model: str
+    ) -> ConfigFlowResult:
+        """Shared zeroconf/SSDP handling: dedupe by serverId, follow host changes."""
+        # The server id is the ESP32 chip id; the unique id contains it, so a
+        # device that is already configured is never added twice.
+        self.server_id = server_id
+        self.host = host
+        self._discovered_name = name
+        self._discovered_model = model
         if not self.server_id:
             # Without a serverId every such device would share the unique id
             # "espsomfy_" and rewrite each other's host.
@@ -151,28 +200,28 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if (
             existing is not None
             and pinned_key
-            and existing.data.get(CONF_HOST) != discovery_info.host
-            and not await ESPSomfyAPI(
-                self.hass, 0, {CONF_HOST: discovery_info.host}
-            ).verify_identity(pinned_key, self.server_id)
+            and existing.data.get(CONF_HOST) != host
+            and not await ESPSomfyAPI(self.hass, 0, {CONF_HOST: host}).verify_identity(
+                pinned_key, self.server_id
+            )
         ):
             _LOGGER.warning(
                 "Ignoring ESPSomfy RTS announcement for %s from %s: the host "
                 "could not prove it is the paired hub",
                 existing.title,
-                discovery_info.host,
+                host,
             )
             self._abort_if_unique_id_configured()
         self._abort_if_unique_id_configured(
-            updates={CONF_HOST: discovery_info.host}, reload_on_update=True
+            updates={CONF_HOST: host}, reload_on_update=True
         )
         self.context.update(
             {
                 "title_placeholders": {
-                    CONF_NAME: discovery_info.hostname,
-                    CONF_HOST: discovery_info.host,
-                    "model": discovery_info.properties.get("model", ""),
-                    "configuration_url": f"http://{discovery_info.host}",
+                    CONF_NAME: name,
+                    CONF_HOST: host,
+                    "model": model,
+                    "configuration_url": f"http://{host}",
                 },
             }
         )
@@ -180,13 +229,13 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_zeroconf_confirm(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Handle a flow initiated by zeroconf."""
+    ) -> ConfigFlowResult:
+        """Confirm a discovered hub (zeroconf or SSDP)."""
         if user_input is not None:
             return self.async_create_entry(
-                title=self.zero_conf.hostname,
+                title=self._discovered_name,
                 data={
-                    CONF_HOST: self.zero_conf.host,
+                    CONF_HOST: self.host,
                 },
                 options={CONF_CONTROL_MODE: DEFAULT_CONTROL_MODE},
             )
@@ -194,19 +243,18 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="zeroconf_confirm",
             description_placeholders={
-                CONF_NAME: self.zero_conf.hostname,
-                "model": self.zero_conf.properties.get("model", ""),
+                CONF_NAME: self._discovered_name,
+                "model": self._discovered_model,
                 "server_id": self.server_id,
             },
         )
-
-    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> FlowResult:
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
         """Start re-authentication when the device rejects the stored login."""
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Ask for the current username, password and PIN."""
         entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
         errors: dict[str, str] = {}
@@ -283,7 +331,7 @@ class ESPSomfyOptionsFlowHandler(config_entries.OptionsFlow):
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Configure options for espsomfy_rts."""
         errors = {}
         if user_input is not None:

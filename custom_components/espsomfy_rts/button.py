@@ -15,9 +15,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_platform
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from packaging.version import Version
 
 from .__init__ import ESPSomfyRTSEntityFeature
-from .const import API_REBOOT, DOMAIN, EVT_CONNECTED
+from .const import API_REBOOT, EVT_CONNECTED
 from .controller import ESPSomfyController
 from .entity import ESPSomfyEntity
 from .helpers import parse_firmware_version
@@ -50,9 +51,10 @@ async def async_setup_entry(
 ) -> None:
     """Set up ESPSomfy RTS update based on a config entry."""
     new_entities = []
-    controller: ESPSomfyController = hass.data[DOMAIN][config_entry.entry_id]
+    controller: ESPSomfyController = config_entry.runtime_data
     v = parse_firmware_version(controller.version)
-    if v.major >= 2 and v.minor >= 3 and v.micro >= 0:
+    # Compare whole versions: the old per-part check hid Reboot on 3.0-3.2.
+    if v >= Version("2.3.0"):
         new_entities.append(
             ESPSomfyButton(
                 controller=controller,

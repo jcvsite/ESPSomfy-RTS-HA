@@ -8,6 +8,15 @@ Fork of [rstrouse/ESPSomfy-RTS-HA](https://github.com/rstrouse/ESPSomfy-RTS-HA) 
 
 ### Fixed
 - **HA logs in again when the hub rejects its API key.** If a command, settings change, backup or shade/group list request gets "401 unauthorized", HA fetches a new key with the stored username/password/PIN and retries once, at most one login per 30 s. If the hub rejects the stored login, HA shows the re-login prompt. Before, every command failed until the integration was reloaded. Needed before firmware changes how API keys are made (firmware TODO F5).
+- **Hub without stored login asks you to log in.** If the hub turns on a PIN or password after HA was set up without one, HA now shows the re-login prompt instead of failing every command. (2026-12-04)
+- **Requests can't hang forever.** Every HTTP call to the hub now times out after 30 s; a hub that stops answering shows as unavailable instead of blocking updates. (2026-12-04)
+- **Backup or firmware install failures are reported.** The Update entity now shows an error in HA when the backup before an update or the install itself fails, instead of finishing silently. The progress bar no longer divides by zero when the hub reports no size. (2026-12-04)
+- **Reboot button** shows for firmware 2.3.0 and newer (the version check compared text instead of version numbers). (2026-12-04)
+- **SSDP discovery works.** The manifest declared SSDP but the setup flow had no handler for it, so SSDP finds were dropped; they now follow the same path as zeroconf (including following a hub to a new IP). (2026-12-04)
+- **Clean unload.** Reloading or removing the integration unloads the entities first, then closes the WebSocket. (2026-12-04)
+
+### Changed
+- Uses `entry.runtime_data` and passes the config entry to the data coordinator (HA 2024.11+), as current HA expects; older HA versions keep the previous behaviour. Discovery and config-flow imports use the new HA module paths with fallbacks back to HA 2024.6. (2026-12-04)
 
 ## 2.6.2 — 2026-12-04
 

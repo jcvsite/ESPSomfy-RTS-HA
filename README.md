@@ -12,7 +12,7 @@ It is **not** a drop-in for stock [rstrouse](https://github.com/rstrouse/ESPSomf
 [![HACS](https://img.shields.io/badge/HACS-Custom-41BDF5.svg?style=for-the-badge)](https://github.com/hacs/integration)
 [![License](https://img.shields.io/github/license/jcvsite/ESPSomfy-RTS-HA?style=for-the-badge)](LICENSE)
 
-**Current:** integration **v2.6.1** · requires firmware **[jcvsite/ESPSomfy-RTS v3.4.5+](https://github.com/jcvsite/ESPSomfy-RTS)** · [CHANGELOG](CHANGELOG.md)
+**Current:** integration **v2.6.2** · requires firmware **[jcvsite/ESPSomfy-RTS v3.4.5+](https://github.com/jcvsite/ESPSomfy-RTS)** · [CHANGELOG](CHANGELOG.md)
 
 ![Required firmware pairing](images/ha-firmware-pairing.png)
 

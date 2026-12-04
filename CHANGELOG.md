@@ -4,7 +4,9 @@ Fork of [rstrouse/ESPSomfy-RTS-HA](https://github.com/rstrouse/ESPSomfy-RTS-HA) 
 
 ---
 
-## Unreleased — 2026-12-04
+## 2.6.2 — 2026-12-04
+
+Works with the same firmware as 2.6.1 (**[jcvsite/ESPSomfy-RTS](https://github.com/jcvsite/ESPSomfy-RTS) v3.4.5+**); no firmware update needed. Recommended for Home Assistant 2026.12+.
 
 ### Fixed
 - Home Assistant 2026.12+ no longer logs deprecation warnings for ESPSomfy RTS at startup (these calls would stop working in HA **2027.8.0**):

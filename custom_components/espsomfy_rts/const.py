@@ -2,7 +2,7 @@
 
 from homeassistant.const import Platform
 
-VERSION = "2.6.1"
+VERSION = "2.6.2"
 DOMAIN = "espsomfy_rts"
 MANUFACTURER = "ESPSomfy"
 

@@ -12,7 +12,7 @@ from homeassistant.helpers import (
 from homeassistant.helpers.entity import DeviceInfo, Entity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, MANUFACTURER, VERSION
+from .const import DOMAIN, MANUFACTURER
 from .controller import ESPSomfyController
 
 _LOGGER = logging.getLogger(__name__)
@@ -129,7 +129,7 @@ class ESPSomfyEntity(CoordinatorEntity[ESPSomfyController], Entity):
                 name=api.format_entity_name(self._data),
                 manufacturer=MANUFACTURER,
                 model="ESPSomfy RTS Group",
-                via_device=(DOMAIN, self.controller.unique_id),
+                **self.controller.via_hub_kwargs(),
                 suggested_area=room_name,
             )
 
@@ -148,7 +148,7 @@ class ESPSomfyEntity(CoordinatorEntity[ESPSomfyController], Entity):
                 name=api.format_entity_name(self._data),
                 manufacturer=MANUFACTURER,
                 model="ESPSomfy RTS Room",
-                via_device=(DOMAIN, self.controller.unique_id),
+                **self.controller.via_hub_kwargs(),
                 suggested_area=room_name,
             )
 
@@ -162,7 +162,7 @@ class ESPSomfyEntity(CoordinatorEntity[ESPSomfyController], Entity):
                 name=api.format_entity_name(self._data),
                 manufacturer=MANUFACTURER,
                 model="ESPSomfy RTS Device",
-                via_device=(DOMAIN, self.controller.unique_id),
+                **self.controller.via_hub_kwargs(),
                 suggested_area=room_name,
             )
 
@@ -181,15 +181,7 @@ class ESPSomfyEntity(CoordinatorEntity[ESPSomfyController], Entity):
                 name=self._data.get("name") or f"RF Switch {fc_id}",
                 manufacturer=MANUFACTURER,
                 model="ESPSomfy Fixed-Code RF Switch",
-                via_device=(DOMAIN, self.controller.unique_id),
+                **self.controller.via_hub_kwargs(),
             )
 
-        return DeviceInfo(
-            configuration_url=self.controller.api.get_config_url(),
-            identifiers={(DOMAIN, self.controller.unique_id)},
-            name=self.controller.device_name,
-            manufacturer=MANUFACTURER,
-            model=f"ESPSomfy RTS Integration {VERSION}",
-            sw_version=self.controller.version,
-            hw_version=None,
-        )
+        return DeviceInfo(**self.controller.hub_device_info())

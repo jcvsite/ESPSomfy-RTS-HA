@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from datetime import datetime
+import inspect
 import json
 import logging
 import os
@@ -61,12 +62,21 @@ from .const import (
     EVT_WIFISTRENGTH,
     MANUFACTURER,
     PLATFORMS,
+    VERSION,
 )
 
 from .helpers import parse_firmware_version
 
 _LOGGER = logging.getLogger(__name__)
 logging.getLogger("websocket").setLevel(logging.CRITICAL)
+
+# HA 2026.12+ links child devices by registry device id (`via_device_id`); the
+# identifier tuple `via_device` is deprecated and stops working in 2027.8.0.
+# Older HA (down to hacs.json's minimum) only knows `via_device`.
+_SUPPORTS_VIA_DEVICE_ID = (
+    "via_device_id"
+    in inspect.signature(dr.DeviceRegistry.async_get_or_create).parameters
+)
 
 
 class SocketListener(threading.Thread):
@@ -244,6 +254,31 @@ class ESPSomfyController(DataUpdateCoordinator):
         """Get a unique id for the controller."""
         return f"espsomfy_{self.server_id}"
 
+    def hub_device_info(self) -> dict[str, Any]:
+        """Device registry fields of the ESPSomfy hub device itself."""
+        return {
+            "configuration_url": self.api.get_config_url(),
+            "identifiers": {(DOMAIN, self.unique_id)},
+            "name": self.device_name,
+            "manufacturer": MANUFACTURER,
+            "model": f"ESPSomfy RTS Integration {VERSION}",
+            "sw_version": self.version,
+            "hw_version": None,
+        }
+
+    def via_hub_kwargs(self) -> dict[str, Any]:
+        """Device info fields that link a shade/group/room/switch to the hub.
+
+        New HA wants the hub's registry id, so the hub is registered first (it
+        may not exist yet, depending on which platform loads first).
+        """
+        if not _SUPPORTS_VIA_DEVICE_ID:
+            return {"via_device": (DOMAIN, self.unique_id)}
+        hub = dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=self.config_entry_id, **self.hub_device_info()
+        )
+        return {"via_device_id": hub.id}
+
     @property
     def model(self) -> str:
         """Get the model for the controller."""
@@ -404,7 +439,7 @@ class ESPSomfyController(DataUpdateCoordinator):
         device_kwargs: dict[str, Any] = {
             "config_entry_id": self.config_entry_id,
             "identifiers": {(DOMAIN, f"group_{self.unique_id}_{data['groupId']}")},
-            "via_device": (DOMAIN, self.unique_id),
+            **self.via_hub_kwargs(),
             "manufacturer": MANUFACTURER,
             "name": display_name,
             "model": "ESPSomfy RTS Group",
@@ -444,7 +479,7 @@ class ESPSomfyController(DataUpdateCoordinator):
         device_kwargs: dict[str, Any] = {
             "config_entry_id": self.config_entry_id,
             "identifiers": {(DOMAIN, f"shade_{self.unique_id}_{data['shadeId']}")},
-            "via_device": (DOMAIN, self.unique_id),
+            **self.via_hub_kwargs(),
             "manufacturer": MANUFACTURER,
             "name": display_name,
             "model": "ESPSomfy RTS Device",
@@ -809,9 +844,15 @@ class ESPSomfyAPI:
         if cver != new_ver:
             # print(f"Version: {cver} to {new_ver}")
             dev_registry = dr.async_get(self.hass)
-            if dev := dev_registry.async_get_device(
-                identifiers={(DOMAIN, f"espsomfy_{self.server_id}")}
-            ):
+            hub_identifier = (DOMAIN, f"espsomfy_{self.server_id}")
+            # HA 2026.12+ deprecates async_get_device (breaks in 2027.8.0).
+            if hasattr(dev_registry, "async_get_device_by_identifier"):
+                dev = dev_registry.async_get_device_by_identifier(
+                    hub_identifier, self._config_entry_id
+                )
+            else:
+                dev = dev_registry.async_get_device(identifiers={hub_identifier})
+            if dev:
                 dev_registry.async_update_device(dev.id, sw_version=new_ver)
         self._config["version"] = new_ver
         v = parse_firmware_version(new_ver)

@@ -4,6 +4,14 @@ Fork of [rstrouse/ESPSomfy-RTS-HA](https://github.com/rstrouse/ESPSomfy-RTS-HA) 
 
 ---
 
+## Unreleased — 2026-12-04
+
+### Fixed
+- Home Assistant 2026.12+ no longer logs deprecation warnings for ESPSomfy RTS at startup (these calls would stop working in HA **2027.8.0**):
+  - Shade, group, room and fixed-code switch devices now link to the hub with `via_device_id` (the hub's registry id) instead of the deprecated `via_device`. The hub device is registered first, so the link holds whichever platform loads first.
+  - The firmware-version update of the hub device uses `async_get_device_by_identifier` instead of the deprecated `async_get_device`.
+  - Older HA versions (down to 2024.6) keep using `via_device` / `async_get_device`, so nothing changes for them.
+
 ## 2.6.1 — 2026-08-16
 
 Initial public release of this Home Assistant integration fork (**v2.6.1**). Pair with firmware **[jcvsite/ESPSomfy-RTS](https://github.com/jcvsite/ESPSomfy-RTS) v3.4.5+** (room covers / scenes need **v3.4.0+**).

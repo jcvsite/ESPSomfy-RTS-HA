@@ -16,6 +16,7 @@ Fork of [rstrouse/ESPSomfy-RTS-HA](https://github.com/rstrouse/ESPSomfy-RTS-HA) 
 - **Clean unload.** Reloading or removing the integration unloads the entities first, then closes the WebSocket. (2026-12-04)
 
 ### Changed
+- **New logo (2026-12-04):** a window with a half-lowered blind and a radio signal on the same blue tile, shown in HA's integration list, device pages and the README. Redrawn from a Grok image concept; `brand/_gen.py` regenerates all PNGs and `icon.svg`.
 - Uses `entry.runtime_data` and passes the config entry to the data coordinator (HA 2024.11+), as current HA expects; older HA versions keep the previous behaviour. Discovery and config-flow imports use the new HA module paths with fallbacks back to HA 2024.6. (2026-12-04)
 
 ## 2.6.2 — 2026-12-04

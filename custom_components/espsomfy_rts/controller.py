@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import threading
+import time
 from typing import Any
 
 import aiofiles
@@ -628,6 +629,8 @@ class ESPSomfyAPI:
         self._configured = False
         # ESP RF TX is blocking; serialize HTTP so closing N covers all get sent.
         self._radio_lock = asyncio.Lock()
+        self._login_lock = asyncio.Lock()
+        self._last_relogin = 0.0
 
     @property
     def shades(self) -> Any:
@@ -900,8 +903,8 @@ class ESPSomfyAPI:
         "Update to the latest firmware version."
         # Pass the version as an encoded query param so it can't add parameters.
         url = f"{self._api_url}/downloadFirmware"
-        async with self._session.get(
-            url, headers=self._headers, params={"ver": str(version)}
+        async with self._api(
+            "GET", url, headers=self._headers, params={"ver": str(version)}
         ) as resp:
             if resp.status == 200:
                 return True
@@ -912,7 +915,7 @@ class ESPSomfyAPI:
         """Create a backup."""
         try:
             url = f"{self._api_url}/backup?attach=true"
-            async with self._session.get(url, headers=self._headers) as resp:
+            async with self._api("GET", url, headers=self._headers) as resp:
                 if resp.status != 200:
                     return False
 
@@ -999,6 +1002,71 @@ class ESPSomfyAPI:
                 self._needsKey = True
         self.set_firmware(data)
 
+    def _stored_credentials(self) -> dict[str, str]:
+        """Login payload from the config entry data (empty values if none)."""
+        return {
+            "username": self.data.get(CONF_USERNAME, ""),
+            "password": self.data.get(CONF_PASSWORD, ""),
+            "pin": self.data.get(CONF_PIN, ""),
+        }
+
+    async def _login_stored(self) -> bool:
+        """Log in with the stored credentials; True when a new key was fetched.
+
+        A rejected login starts HA's re-authentication prompt. Network errors
+        return False so the caller keeps its original result.
+        """
+        creds = self._stored_credentials()
+        if not any(creds.values()):
+            return False
+        try:
+            await self.login(creds)
+        except LoginError as err:
+            if err.args[1] in ("invalid_pin", "invalid_password", "invalid_login"):
+                # The device rejected the stored credentials: ask the user (HA
+                # shows a "Reconfigure" prompt) instead of failing every
+                # command with 401 and no explanation.
+                _LOGGER.warning(
+                    "ESPSomfy RTS rejected the stored login; starting re-authentication"
+                )
+                if entry := self.hass.config_entries.async_get_entry(
+                    self._config_entry_id
+                ):
+                    entry.async_start_reauth(self.hass)
+            return False
+        except (aiohttp.ClientError, TimeoutError):
+            return False
+        return True
+
+    async def _relogin(self) -> bool:
+        """Fetch a fresh API key after a 401, at most once per 30 s."""
+        async with self._login_lock:
+            now = time.monotonic()
+            if now - self._last_relogin < 30:
+                # Another request just logged in (or failed to): retry with
+                # whatever key we have now instead of logging in again.
+                return bool(self._headers.get("apikey"))
+            self._last_relogin = now
+            _LOGGER.debug("ESPSomfy RTS answered 401; logging in again")
+            return await self._login_stored()
+
+    @contextlib.asynccontextmanager
+    async def _api(self, method: str, url: str, **kwargs: Any):
+        """Request with the API key; on 401 log in again and retry once.
+
+        The device's API key can change (e.g. a firmware update switching to a
+        random token secret); without this HA would keep failing until reload.
+        ``headers`` must be ``self._headers``: login updates it in place.
+        """
+        resp = await self._session.request(method, url, **kwargs)
+        try:
+            if resp.status == 401 and await self._relogin():
+                resp.release()
+                resp = await self._session.request(method, url, **kwargs)
+            yield resp
+        finally:
+            resp.release()
+
     @property
     def identity_key(self) -> str | None:
         """Public key the hub reports in /discovery (None on current firmware)."""
@@ -1044,7 +1112,7 @@ class ESPSomfyAPI:
 
     async def load_shades(self) -> Any | None:
         """Load all the shades from the controller."""
-        async with self._session.get(f"{self._api_url}{API_SHADES}", headers=self._headers) as resp:
+        async with self._api("GET", f"{self._api_url}{API_SHADES}", headers=self._headers) as resp:
             if resp.status == 200:
                 self._config["shades"] = await resp.json()
                 return self._config["shades"]
@@ -1052,7 +1120,7 @@ class ESPSomfyAPI:
 
     async def load_groups(self) -> Any | None:
         """Load all the groups from the controller."""
-        async with self._session.get(f"{self._api_url}{API_GROUPS}", headers=self._headers) as resp:
+        async with self._api("GET", f"{self._api_url}{API_GROUPS}", headers=self._headers) as resp:
             if resp.status == 200:
                 self._config["groups"] = await resp.json()
                 return self._config["groups"]
@@ -1060,7 +1128,7 @@ class ESPSomfyAPI:
 
     async def load_fixed_codes(self) -> Any | None:
         """Load all fixed-code RF switches from the controller."""
-        async with self._session.get(f"{self._api_url}{API_FIXEDCODES}", headers=self._headers) as resp:
+        async with self._api("GET", f"{self._api_url}{API_FIXEDCODES}", headers=self._headers) as resp:
             if resp.status == 200:
                 self._config["fixedCodes"] = await resp.json()
                 return self._config["fixedCodes"]
@@ -1158,8 +1226,8 @@ class ESPSomfyAPI:
     ) -> bool:
         """Update FixedCode settings on the ESP (invert / single-button)."""
         payload = {"id": switch_id, **settings}
-        async with self._session.put(
-            f"{self._api_url}{API_SAVEFIXEDCODE}", json=payload, headers=self._headers
+        async with self._api(
+            "PUT", f"{self._api_url}{API_SAVEFIXEDCODE}", json=payload, headers=self._headers
         ) as resp:
             text = await resp.text()
             body: Any = text
@@ -1181,8 +1249,8 @@ class ESPSomfyAPI:
     async def set_current_position(self, shade_id: int, position: int) -> bool:
         """Set the current position without moving the motor; merge device ACK."""
         payload = {"shadeId": shade_id, "position": position}
-        async with self._session.put(
-            f"{self._api_url}{API_SETPOSITIONS}", json=payload, headers=self._headers
+        async with self._api(
+            "PUT", f"{self._api_url}{API_SETPOSITIONS}", json=payload, headers=self._headers
         ) as resp:
             text = await resp.text()
             body: Any = text
@@ -1199,8 +1267,8 @@ class ESPSomfyAPI:
     ) -> bool:
         """Set the current tilt position without moving the motor; merge device ACK."""
         payload = {"shadeId": shade_id, "tiltPosition": tilt_position}
-        async with self._session.put(
-            f"{self._api_url}{API_SETPOSITIONS}", json=payload, headers=self._headers
+        async with self._api(
+            "PUT", f"{self._api_url}{API_SETPOSITIONS}", json=payload, headers=self._headers
         ) as resp:
             text = await resp.text()
             body: Any = text
@@ -1266,8 +1334,8 @@ class ESPSomfyAPI:
         through.
         """
         async with self._radio_lock:
-            async with self._session.put(
-                f"{self._api_url}{command}", json=data, headers=self._headers
+            async with self._api(
+                "PUT", f"{self._api_url}{command}", json=data, headers=self._headers
             ) as resp:
                 text = await resp.text()
                 body: Any = text
@@ -1313,8 +1381,8 @@ class ESPSomfyAPI:
         truth; HA must not also invert commands/positions.
         """
         payload = {"shadeId": shade_id, **settings}
-        async with self._session.put(
-            f"{self._api_url}{API_SHADE}", json=payload, headers=self._headers
+        async with self._api(
+            "PUT", f"{self._api_url}{API_SHADE}", json=payload, headers=self._headers
         ) as resp:
             text = await resp.text()
             body: Any = text
@@ -1378,28 +1446,7 @@ class ESPSomfyAPI:
         """Get the initial config from ESPSomfy RTS."""
         try:
             self._session = aiohttp_client.async_get_clientsession(self.hass)
-            creds = {
-                "username": self.data.get(CONF_USERNAME, ""),
-                "password": self.data.get(CONF_PASSWORD, ""),
-                "pin": self.data.get(CONF_PIN, ""),
-            }
-            if any(creds.values()):
-                try:
-                    await self.login(creds)
-                except LoginError as err:
-                    if err.args[1] in ("invalid_pin", "invalid_password", "invalid_login"):
-                        # The device rejected the stored credentials: ask the user
-                        # (HA shows a "Reconfigure" prompt) instead of failing
-                        # every command with 401 and no explanation.
-                        _LOGGER.warning(
-                            "ESPSomfy RTS rejected the stored login; starting re-authentication"
-                        )
-                        if entry := self.hass.config_entries.async_get_entry(
-                            self._config_entry_id
-                        ):
-                            entry.async_start_reauth(self.hass)
-                except aiohttp.ClientError:
-                    pass
+            await self._login_stored()
             async with self._session.get(
                 f"{self._api_url}{API_DISCOVERY}", headers=self._headers
             ) as resp:

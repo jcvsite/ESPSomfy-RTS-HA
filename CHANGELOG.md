@@ -4,6 +4,11 @@ Fork of [rstrouse/ESPSomfy-RTS-HA](https://github.com/rstrouse/ESPSomfy-RTS-HA) 
 
 ---
 
+## Unreleased
+
+### Fixed
+- **HA logs in again when the hub rejects its API key.** If a command, settings change, backup or shade/group list request gets "401 unauthorized", HA fetches a new key with the stored username/password/PIN and retries once, at most one login per 30 s. If the hub rejects the stored login, HA shows the re-login prompt. Before, every command failed until the integration was reloaded. Needed before firmware changes how API keys are made (firmware TODO F5).
+
 ## 2.6.2 — 2026-12-04
 
 Works with the same firmware as 2.6.1 (**[jcvsite/ESPSomfy-RTS](https://github.com/jcvsite/ESPSomfy-RTS) v3.4.5+**); no firmware update needed. Recommended for Home Assistant 2026.12+.

@@ -23,6 +23,20 @@ Fixed: `via_device` → `via_device_id` and `async_get_device` → `async_get_de
 6. **Backup:** press Backup → a file appears in `/config/ESPSomfyRTS_<serverId>/`.
 7. **Firmware install** from the HA update entity still works (version passed as `?ver=`).
 
+## R4 — Log in again on 401 (2026-12-04)
+
+Current firmware never answers 401 (it doesn't check the key, firmware TODO F1), so
+only step 1 can be checked today. Steps 2–4 need firmware with F1, and a hub with a
+PIN or password set.
+
+1. Today: covers, settings, backup work as before; no "logging in again" in the log.
+2. With F1 firmware: change the PIN on the device only, then move a cover from HA →
+   the command fails once, the log shows "answered 401; logging in again" and "rejected
+   the stored login", and the "Reconfigure" prompt appears.
+3. With F5 firmware (random token secret): update the hub → the first command after
+   the update succeeds; the log shows one "logging in again".
+4. Hub without a PIN/password: everything works, no login attempts.
+
 ## R3 — Verified hub identity (after firmware with protocol v1 ships)
 
 Automated: `python -m pytest tests` (signature checks). With the firmware:

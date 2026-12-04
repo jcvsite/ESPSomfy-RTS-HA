@@ -49,6 +49,8 @@ It is **not** a drop-in for stock [rstrouse](https://github.com/rstrouse/ESPSomf
 2. Search **ESPSomfy RTS** (or accept discovery via mDNS / SSDP)
 3. Enter host / login if prompted (same credentials as the device web UI)
 
+> If the hub gets a new IP, HA follows it automatically through discovery. If you change the PIN/password on the device, HA asks you to log in again.
+
 ### Manual install (without HACS)
 
 Copy `custom_components/espsomfy_rts` into your HA `config/custom_components/` folder, restart, then add the integration as above.

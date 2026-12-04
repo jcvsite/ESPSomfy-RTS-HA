@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from enum import IntFlag
+import logging
 from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntry
@@ -12,10 +13,11 @@ from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceEntry
 import voluptuous as vol
 
-from .const import DOMAIN, PLATFORMS
+from .const import CONF_IDENTITY_KEY, DOMAIN, PLATFORMS
 from .controller import ESPSomfyAPI, ESPSomfyController
 from .helpers import room_rf_command
 
+_LOGGER = logging.getLogger(__name__)
 _IMAGES_REGISTERED = False
 
 
@@ -126,6 +128,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     if entry.title != api.deviceName:
         hass.config_entries.async_update_entry(entry, title=api.deviceName)
+
+    # Pin the hub's identity key the first time firmware reports one, so a later
+    # IP change from discovery is only followed for this hub. Done before the
+    # update listener is added so storing it doesn't reload the entry.
+    # See docs/plans/device-identity.md.
+    if api.identity_key:
+        pinned = entry.data.get(CONF_IDENTITY_KEY)
+        if not pinned:
+            hass.config_entries.async_update_entry(
+                entry, data={**entry.data, CONF_IDENTITY_KEY: api.identity_key}
+            )
+        elif pinned != api.identity_key:
+            _LOGGER.warning(
+                "ESPSomfy RTS hub %s reports a different identity key than the one "
+                "stored; keeping the stored key. If the ESP32 was replaced or "
+                "erased, set the host again under Configure to accept the new key",
+                entry.title,
+            )
 
     async def _async_ws_close(_: Event) -> None:
         await controller.ws_close()

@@ -2,7 +2,8 @@
   "config": {
     "abort": {
       "no_devices_found": "No se encuentran dispositivos en la red",
-      "single_instance_allowed": "Ya configurado. Sólo es posible una configuración."
+      "single_instance_allowed": "Ya configurado. Sólo es posible una configuración.",
+      "reauth_successful": "La reautenticación fue correcta"
     },
     "error": {
       "cannot_connect": "Fallo al conectar",
@@ -33,6 +34,15 @@
         },
         "description": "Proporciona las opciones de seguridad configuradas para tu dispositivo",
         "title": "Configura ESPSomfy RTS"
+      },
+      "reauth_confirm": {
+        "data": {
+          "username": "Usuario",
+          "password": "Contraseña",
+          "pin": "Pin"
+        },
+        "title": "Iniciar sesión de nuevo en ESPSomfy RTS",
+        "description": "{name} rechazó el usuario, la contraseña o el PIN guardados. Introduce la configuración de seguridad actual del dispositivo."
       },
       "zeroconf_confirm": {
         "data": {

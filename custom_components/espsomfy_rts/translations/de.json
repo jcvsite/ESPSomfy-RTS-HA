@@ -2,7 +2,8 @@
   "config": {
     "abort": {
       "no_devices_found": "Keine Geräte im Netzwerk gefunden.",
-      "single_instance_allowed": "Es ist nur eine Konfiguration möglich."
+      "single_instance_allowed": "Es ist nur eine Konfiguration möglich.",
+      "reauth_successful": "Erneute Anmeldung erfolgreich"
     },
     "error": {
       "cannot_connect": "Verbindungsfehler",
@@ -33,6 +34,15 @@
         },
         "title": "ESPSomfy RTS Konfiguration",
         "description": "Geben Sie Ihre Daten ein."
+      },
+      "reauth_confirm": {
+        "data": {
+          "username": "Name",
+          "password": "Passwort",
+          "pin": "PIN"
+        },
+        "title": "Erneut bei ESPSomfy RTS anmelden",
+        "description": "{name} hat den gespeicherten Namen, das Passwort oder die PIN abgelehnt. Gib die aktuellen Sicherheitseinstellungen des Geräts ein."
       },
       "zeroconf_confirm": {
         "data": {

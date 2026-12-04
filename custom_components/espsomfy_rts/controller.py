@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from datetime import datetime
+from functools import partial
 import inspect
 import json
 import logging
 import os
+import re
 import threading
-from threading import Timer
 from typing import Any
 
 import aiofiles
@@ -63,9 +64,11 @@ from .const import (
     MANUFACTURER,
     PLATFORMS,
     VERSION,
+    API_IDENTITY,
 )
 
 from .helpers import parse_firmware_version
+from .identity import new_nonce, verify_identity_proof
 
 _LOGGER = logging.getLogger(__name__)
 logging.getLogger("websocket").setLevel(logging.CRITICAL)
@@ -114,6 +117,9 @@ class SocketListener(threading.Thread):
         """Cancel event stream and join the thread."""
         _LOGGER.debug("Stopping event thread")
         self._should_stop = True
+        if self._connect_timer is not None:
+            self._connect_timer.cancel()
+            self._connect_timer = None
         if self.ws_app:  # and self.connected:
             self.ws_app.close()
 
@@ -140,6 +146,9 @@ class SocketListener(threading.Thread):
         if self._connect_timer is not None:
             self._connect_timer.cancel()
             self._connect_timer = None
+        if self._should_stop:
+            # A reconnect queued just before stop() must not reopen the socket.
+            return
         self.reconnects = self.reconnects + 1
         self.main_loop = self.hass.loop
         try:
@@ -158,13 +167,20 @@ class SocketListener(threading.Thread):
             websocket.WebSocketTimeoutException,
             websocket.WebSocketConnectionClosedException,
         ):
-            delay = min(10 * self.reconnects / 2, 20)
+            self._schedule_reconnect()
 
-            def _retry() -> None:
-                self.hass.loop.call_soon_threadsafe(self.reconnect)
+    def _schedule_reconnect(self) -> None:
+        """Reconnect after a backoff delay (runs on the HA event loop).
 
-            self._connect_timer = Timer(delay, _retry)
-            self._connect_timer.start()
+        run_forever() returns at once when the device refuses the socket, so
+        reconnecting immediately would spin in a tight loop: 1, 2, 4 … 60 s.
+        """
+        if self._should_stop:
+            return
+        if self._connect_timer is not None:
+            self._connect_timer.cancel()
+        delay = min(2 ** min(self.reconnects, 6), 60)
+        self._connect_timer = self.hass.loop.call_later(delay, self.reconnect)
 
     def set_filter(self, arr: Any) -> None:
         """Filter for the events."""
@@ -179,7 +195,7 @@ class SocketListener(threading.Thread):
         self.running_future = self.ws_app.run_forever(ping_interval=20, ping_timeout=15)
         # print("Fell out of run_runforever")
         if not self._should_stop:
-            self.hass.loop.call_soon_threadsafe(self.reconnect)
+            self.hass.loop.call_soon_threadsafe(self._schedule_reconnect)
 
     def ws_onerror(self, wsapp, exception):
         """Socket error."""
@@ -767,7 +783,10 @@ class ESPSomfyAPI:
     @property
     def backup_dir(self) -> str:
         """Gets the backup directory for the device."""
-        return self.hass.config.path(f"ESPSomfyRTS_{self.server_id}")
+        # serverId comes from the device: keep it to one safe path segment so a
+        # crafted id like "x/../../tmp" can't write outside the HA config dir.
+        safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(self.server_id))
+        return self.hass.config.path(f"ESPSomfyRTS_{safe_id}")
 
     @property
     def check_for_update(self) -> bool:
@@ -879,8 +898,11 @@ class ESPSomfyAPI:
 
     async def update_firmware(self, version) -> bool:
         "Update to the latest firmware version."
-        url = f"{self._api_url}/downloadFirmware?ver={version}"
-        async with self._session.get(url, headers=self._headers) as resp:
+        # Pass the version as an encoded query param so it can't add parameters.
+        url = f"{self._api_url}/downloadFirmware"
+        async with self._session.get(
+            url, headers=self._headers, params={"ver": str(version)}
+        ) as resp:
             if resp.status == 200:
                 return True
             _LOGGER.error(await resp.text())
@@ -894,7 +916,9 @@ class ESPSomfyAPI:
                 if resp.status != 200:
                     return False
 
-                os.makedirs(self.backup_dir, exist_ok=True)
+                await self.hass.async_add_executor_job(
+                    partial(os.makedirs, self.backup_dir, exist_ok=True)
+                )
 
                 data = await resp.read()
                 local_dt = dt_util.as_local(datetime.now(dt_util.UTC))
@@ -928,6 +952,8 @@ class ESPSomfyAPI:
         """Apply the returned data to the configuration."""
         self._config["serverId"] = data["serverId"]
         self._config["model"] = data["model"]
+        if isinstance(data.get("idKey"), str) and data["idKey"]:
+            self._config["idKey"] = data["idKey"]
         if "chipModel" in data:
             self._config["chipModel"] = data["chipModel"]
         if "connType" in data:
@@ -972,6 +998,38 @@ class ESPSomfyAPI:
             if self._config["permissions"] != 1:
                 self._needsKey = True
         self.set_firmware(data)
+
+    @property
+    def identity_key(self) -> str | None:
+        """Public key the hub reports in /discovery (None on current firmware)."""
+        return self._config.get("idKey")
+
+    async def verify_identity(self, pinned_key: str, expected_server_id: str) -> bool:
+        """Check that this host is the hub that owns the pinned key.
+
+        The host must sign a fresh challenge for the expected serverId.
+
+        False on any error, including firmware without /identity.
+        """
+        nonce = new_nonce()
+        try:
+            async with self._session.get(
+                f"{self._api_url}{API_IDENTITY}",
+                params={"nonce": nonce},
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as resp:
+                if resp.status != 200:
+                    return False
+                data = await resp.json(content_type=None)
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            return False
+        if not isinstance(data, dict):
+            return False
+        if not expected_server_id or data.get("serverId") != expected_server_id:
+            return False
+        return verify_identity_proof(
+            pinned_key, expected_server_id, nonce, data.get("sig")
+        )
 
     async def discover(self) -> Any | None:
         """Discover the device on the network."""
@@ -1326,8 +1384,22 @@ class ESPSomfyAPI:
                 "pin": self.data.get(CONF_PIN, ""),
             }
             if any(creds.values()):
-                with contextlib.suppress(LoginError, aiohttp.ClientError):
+                try:
                     await self.login(creds)
+                except LoginError as err:
+                    if err.args[1] in ("invalid_pin", "invalid_password", "invalid_login"):
+                        # The device rejected the stored credentials: ask the user
+                        # (HA shows a "Reconfigure" prompt) instead of failing
+                        # every command with 401 and no explanation.
+                        _LOGGER.warning(
+                            "ESPSomfy RTS rejected the stored login; starting re-authentication"
+                        )
+                        if entry := self.hass.config_entries.async_get_entry(
+                            self._config_entry_id
+                        ):
+                            entry.async_start_reauth(self.hass)
+                except aiohttp.ClientError:
+                    pass
             async with self._session.get(
                 f"{self._api_url}{API_DISCOVERY}", headers=self._headers
             ) as resp:

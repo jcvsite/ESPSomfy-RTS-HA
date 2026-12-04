@@ -11,6 +11,15 @@ Fork of [rstrouse/ESPSomfy-RTS-HA](https://github.com/rstrouse/ESPSomfy-RTS-HA) 
   - Shade, group, room and fixed-code switch devices now link to the hub with `via_device_id` (the hub's registry id) instead of the deprecated `via_device`. The hub device is registered first, so the link holds whichever platform loads first.
   - The firmware-version update of the hub device uses `async_get_device_by_identifier` instead of the deprecated `async_get_device`.
   - Older HA versions (down to 2024.6) keep using `via_device` / `async_get_device`, so nothing changes for them.
+- **WebSocket reconnect storm:** when the hub refuses the socket, HA now waits 1, 2, 4 … up to 60 s between attempts instead of retrying in a tight loop (which kept an HA worker thread busy and flooded entity updates). A reconnect queued just before unload no longer reopens the socket.
+- **Setup errors:** an unreachable host now shows "Failed to connect", and a host that isn't an ESPSomfy device shows "Device not found", instead of "Unexpected error".
+
+### Security
+- **Discovery without a serverId is ignored.** Before, such devices all got the same id and could rewrite each other's host. HA still follows a hub to a new IP automatically, as before.
+- **Ready for verified hub identity (dormant).** Future firmware can publish a public key and sign a challenge. HA then stores the key the first time it sees it and follows a new IP from discovery only when the new address proves it holds that key, so a device announcing your hub's id can't redirect it. Current firmware doesn't send a key, so nothing changes yet. Protocol: `docs/plans/device-identity.md`.
+- **Backups stay inside the HA config folder.** The backup folder name is built from the device's serverId, which is now limited to letters, digits, `_` and `-`.
+- **Firmware version is URL-encoded** when asking the hub to install an update, so it can't add extra request parameters.
+- **Wrong login now asks you to log in again.** When the hub rejects the stored username, password or PIN, HA shows a re-authentication prompt (new `reauth_confirm` step, en/de/es/fr) instead of silently failing every command.
 
 ## 2.6.1 — 2026-08-16
 

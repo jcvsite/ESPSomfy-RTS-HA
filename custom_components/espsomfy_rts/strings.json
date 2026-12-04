@@ -2,7 +2,8 @@
   "config": {
     "abort": {
       "no_devices_found": "No devices found on the network",
-      "single_instance_allowed": "Already configured. Only a single configuration possible."
+      "single_instance_allowed": "Already configured. Only a single configuration possible.",
+      "reauth_successful": "Re-authentication was successful"
     },
     "error": {
       "cannot_connect": "Failed to connect",
@@ -33,6 +34,15 @@
         },
         "description": "Provide the configured security options for your device",
         "title": "Configure ESPSomfy RTS"
+      },
+      "reauth_confirm": {
+        "data": {
+          "username": "Username",
+          "password": "Password",
+          "pin": "Pin Number"
+        },
+        "title": "Log in to ESPSomfy RTS again",
+        "description": "The stored username, password or PIN was rejected by {name}. Enter the current security settings of the device."
       },
       "zeroconf_confirm": {
         "data": {

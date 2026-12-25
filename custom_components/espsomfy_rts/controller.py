@@ -48,6 +48,8 @@ from .const import (
     API_SHADES,
     API_TILTCOMMAND,
     CONF_INTERFACE,
+    CONF_INTERFACE_MODE,
+    DEFAULT_INTERFACE_MODE,
     DOMAIN,
     EVT_CONNECTED,
     EVT_ETHERNET,
@@ -62,6 +64,8 @@ from .const import (
     EVT_SHADESTATE,
     EVT_UPDPROGRESS,
     EVT_WIFISTRENGTH,
+    INTERFACE_MODE_AUTO,
+    INTERFACE_MODE_MANUAL,
     MANUFACTURER,
     PLATFORMS,
     VERSION,
@@ -679,6 +683,12 @@ class ESPSomfyAPI:
         self.set_host(data[CONF_HOST])
         self._config: Any = {}
         raw_iface = data.get(CONF_INTERFACE)
+        raw_mode = data.get(CONF_INTERFACE_MODE, DEFAULT_INTERFACE_MODE)
+        self._interface_mode: str = (
+            INTERFACE_MODE_MANUAL
+            if raw_mode == INTERFACE_MODE_MANUAL
+            else INTERFACE_MODE_AUTO
+        )
         self._interface: str | None = (
             raw_iface
             if _can_bind_interface() and is_valid_interface_name(raw_iface)
@@ -703,6 +713,19 @@ class ESPSomfyAPI:
     def interface(self) -> str | None:
         """Linux network interface bound for this hub, or None for default route."""
         return self._interface
+
+    @property
+    def interface_mode(self) -> str:
+        """``auto`` (probe adapters on failure) or ``manual`` (pinned NIC)."""
+        return self._interface_mode
+
+    @property
+    def is_interface_pinned(self) -> bool:
+        """True when the user explicitly pinned a specific network interface."""
+        return (
+            self._interface_mode == INTERFACE_MODE_MANUAL
+            and self._interface is not None
+        )
 
     def _build_session(self, interface: str | None) -> aiohttp.ClientSession:
         """Create an interface-bound session, or return HA's shared session."""
@@ -1293,7 +1316,7 @@ class ESPSomfyAPI:
                     return False
                 data = await resp.json(content_type=None)
         except _TRANSPORT_ERRORS:
-            if not _can_bind_interface():
+            if not _can_bind_interface() or self.is_interface_pinned:
                 return False
             candidates = await self._candidate_interfaces()
             to_try: list[str | None] = []
@@ -1342,14 +1365,15 @@ class ESPSomfyAPI:
         )
 
     async def discover(self) -> Any | None:
-        """Discover the device on the network, probing other NICs if needed."""
+        """Discover the device on the network, probing other NICs in auto mode."""
         url = f"{self._api_url}{API_DISCOVERY}"
-        can_bind = _can_bind_interface()
-        candidates = await self._candidate_interfaces() if can_bind else []
-        # On multi-NIC hosts, don't wait 30 s on a dead route before trying other NICs.
+        can_probe = _can_bind_interface() and not self.is_interface_pinned
+        candidates = await self._candidate_interfaces() if can_probe else []
+        # In auto mode on multi-NIC hosts, don't wait 30 s on a dead route
+        # before trying the other NICs.
         first_timeout = (
             _PROBE_TIMEOUT
-            if len(candidates) > 1 or self._interface is not None
+            if can_probe and (len(candidates) > 1 or self._interface is not None)
             else _REQUEST_TIMEOUT
         )
         try:
@@ -1364,7 +1388,7 @@ class ESPSomfyAPI:
                 _LOGGER.error(text)
                 raise DiscoveryError(f"{url} - {text}")
         except _TRANSPORT_ERRORS as err:
-            if not can_bind:
+            if not can_probe:
                 raise
             probed = await self._probe_discovery(
                 candidates=candidates,

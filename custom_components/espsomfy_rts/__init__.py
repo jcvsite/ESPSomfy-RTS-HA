@@ -13,7 +13,15 @@ from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceEntry
 import voluptuous as vol
 
-from .const import CONF_IDENTITY_KEY, CONF_INTERFACE, DOMAIN, PLATFORMS
+from .const import (
+    CONF_IDENTITY_KEY,
+    CONF_INTERFACE,
+    CONF_INTERFACE_MODE,
+    DEFAULT_INTERFACE_MODE,
+    DOMAIN,
+    INTERFACE_MODE_MANUAL,
+    PLATFORMS,
+)
 from .controller import ESPSomfyAPI, ESPSomfyController
 from .helpers import room_rf_command
 
@@ -136,9 +144,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if entry.title != api.deviceName:
         hass.config_entries.async_update_entry(entry, title=api.deviceName)
 
-    # Remember the working network interface (or clear a stale one) before the
-    # update listener is attached so future restarts connect immediately.
-    if api.interface != entry.data.get(CONF_INTERFACE):
+    # In automatic mode, remember the working network interface (or clear a
+    # stale one) before the update listener is attached so restarts connect
+    # immediately. Never overwrite an explicitly pinned manual interface.
+    if (
+        entry.data.get(CONF_INTERFACE_MODE, DEFAULT_INTERFACE_MODE)
+        != INTERFACE_MODE_MANUAL
+        and api.interface != entry.data.get(CONF_INTERFACE)
+    ):
         new_data = dict(entry.data)
         if api.interface:
             new_data[CONF_INTERFACE] = api.interface

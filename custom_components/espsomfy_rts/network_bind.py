@@ -33,7 +33,13 @@ _SKIP_PREFIXES = ("docker", "veth")
 
 def is_valid_interface_name(name: Any) -> bool:
     """Return True when ``name`` is a valid Linux interface name."""
-    if not isinstance(name, str) or not name or "\x00" in name:
+    if (
+        not isinstance(name, str)
+        or not name
+        or "\x00" in name
+        or "/" in name
+        or any(ch.isspace() for ch in name)
+    ):
         return False
     encoded = name.encode("utf-8", errors="strict")
     return 1 <= len(encoded) <= _MAX_IFNAME_BYTES
@@ -44,21 +50,18 @@ def _should_skip_interface(name: str) -> bool:
     return name in _SKIP_EXACT or name.startswith(_SKIP_PREFIXES)
 
 
-def candidate_interfaces(
+def _ordered_adapters(
     adapters: Iterable[Mapping[str, Any]] | None,
-) -> list[str]:
-    """Extract ordered candidate interface names from HA's network adapters.
-
-    Priority:
-      1. Enabled default adapter(s)
-      2. Other enabled adapters
-      3. Remaining non-loopback adapters that have at least one IP address
-         (in case HA's auto-config only enabled one of two NICs)
-    """
+) -> list[Mapping[str, Any]]:
+    """Filter and order HA network adapters by priority."""
     if not adapters:
         return []
 
-    buckets: tuple[list[str], list[str], list[str]] = ([], [], [])
+    buckets: tuple[
+        list[Mapping[str, Any]],
+        list[Mapping[str, Any]],
+        list[Mapping[str, Any]],
+    ] = ([], [], [])
     seen: set[str] = set()
 
     for adapter in adapters:
@@ -74,13 +77,73 @@ def candidate_interfaces(
         enabled = bool(adapter.get("enabled"))
         default = bool(adapter.get("default"))
         if enabled and default:
-            buckets[0].append(name)
+            buckets[0].append(adapter)
         elif enabled:
-            buckets[1].append(name)
+            buckets[1].append(adapter)
         else:
-            buckets[2].append(name)
+            buckets[2].append(adapter)
 
     return buckets[0] + buckets[1] + buckets[2]
+
+
+def candidate_interfaces(
+    adapters: Iterable[Mapping[str, Any]] | None,
+) -> list[str]:
+    """Extract ordered candidate interface names from HA's network adapters.
+
+    Priority:
+      1. Enabled default adapter(s)
+      2. Other enabled adapters
+      3. Remaining non-loopback adapters that have at least one IP address
+         (in case HA's auto-config only enabled one of two NICs)
+    """
+    return [str(adapter["name"]) for adapter in _ordered_adapters(adapters)]
+
+
+def adapter_choices(
+    adapters: Iterable[Mapping[str, Any]] | None,
+) -> list[tuple[str, str]]:
+    """Return ``(interface_name, display_label)`` tuples for UI selectors.
+
+    Includes configured IPv4 (or IPv6) addresses next to the adapter name so
+    users on multi-NIC hosts can tell adapters apart (e.g.
+    ``enp6s18 (192.168.1.85)``).
+    """
+    choices: list[tuple[str, str]] = []
+    for adapter in _ordered_adapters(adapters):
+        name = str(adapter["name"])
+        ips = [
+            str(entry["address"])
+            for entry in (adapter.get("ipv4") or ())
+            if isinstance(entry, Mapping) and entry.get("address")
+        ]
+        if not ips:
+            ips = [
+                str(entry["address"])
+                for entry in (adapter.get("ipv6") or ())
+                if isinstance(entry, Mapping) and entry.get("address")
+            ]
+        label = f"{name} ({', '.join(ips)})" if ips else name
+        choices.append((name, label))
+    return choices
+
+
+def parse_interface_selection(selection: Any) -> tuple[str, str | None]:
+    """Parse a UI interface selection into ``(mode, interface_name)``.
+
+    Returns ``("auto", None)`` for automatic mode or ``("manual", iface)`` for
+    a pinned interface. Raises ``ValueError`` for invalid interface names.
+    """
+    if selection is None:
+        return ("auto", None)
+    if not isinstance(selection, str):
+        raise TypeError(f"Invalid network interface selection: {selection!r}")
+    value = selection.strip()
+    if not value or value.lower() == "auto":
+        return ("auto", None)
+    if not is_valid_interface_name(value):
+        raise ValueError(f"Invalid network interface name: {value!r}")
+    return ("manual", value)
 
 
 def fallback_system_interfaces() -> list[str]:

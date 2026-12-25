@@ -20,6 +20,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.selector import (
+    SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
@@ -27,13 +28,17 @@ from homeassistant.helpers.selector import (
 from homeassistant.util.network import is_host_valid
 
 from .const import (
+    CONF_CONTROL_MODE,
     CONF_IDENTITY_KEY,
     CONF_INTERFACE,
-    CONF_CONTROL_MODE,
+    CONF_INTERFACE_MODE,
     CONTROL_MODE_ALWAYS,
     CONTROL_MODE_FOLLOW_STATUS,
     DEFAULT_CONTROL_MODE,
+    DEFAULT_INTERFACE_MODE,
     DOMAIN,
+    INTERFACE_MODE_AUTO,
+    INTERFACE_MODE_MANUAL,
 )
 from .controller import (
     DiscoveryError,
@@ -41,6 +46,11 @@ from .controller import (
     ESPSomfyController,
     InvalidHost,
     LoginError,
+)
+from .network_bind import (
+    adapter_choices,
+    fallback_system_interfaces,
+    parse_interface_selection,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -76,17 +86,30 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._discovered_model = ""
         self._discovered_interface: str | None = None
 
-    @callback
-    def _show_setup_form(
+    async def _async_show_setup_form(
         self,
         user_input: dict[str, Any] | None = None,
         errors: dict[str, Any] | None = None,
     ) -> ConfigFlowResult:
         """Show the setup form to the user."""
         host = user_input.get(CONF_HOST, self.host) if user_input else ""
+        selected_iface = (
+            user_input.get(CONF_INTERFACE)
+            if user_input and user_input.get(CONF_INTERFACE) != INTERFACE_MODE_AUTO
+            else None
+        )
+        interface_options = await _async_interface_options(
+            self.hass, current_manual=selected_iface
+        )
         return self.async_show_form(
             step_id="user",
-            data_schema=_get_data_schema(self.hass, data=user_input, host=host),
+            data_schema=_get_data_schema(
+                self.hass,
+                data=user_input,
+                host=host,
+                interface_options=interface_options,
+                is_user_input=user_input is not None,
+            ),
             errors=errors,
         )
 
@@ -101,13 +124,39 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             try:
                 if not is_host_valid(user_input.get(CONF_HOST, "")):
                     raise InvalidHost
+                try:
+                    iface_mode, manual_iface = parse_interface_selection(
+                        user_input.get(CONF_INTERFACE)
+                    )
+                except (TypeError, ValueError):
+                    errors[CONF_INTERFACE] = "invalid_interface"
+                    return await self._async_show_setup_form(
+                        user_input=user_input, errors=errors
+                    )
                 self.host = user_input.get(CONF_HOST, "")
-                api = ESPSomfyAPI(self.hass, 0, user_input)
+                probe_data: dict[str, Any] = {
+                    CONF_HOST: self.host,
+                    CONF_USERNAME: user_input.get(CONF_USERNAME, ""),
+                    CONF_PASSWORD: user_input.get(CONF_PASSWORD, ""),
+                    CONF_PIN: user_input.get(CONF_PIN, ""),
+                    CONF_INTERFACE_MODE: iface_mode,
+                }
+                if manual_iface:
+                    probe_data[CONF_INTERFACE] = manual_iface
+                api = ESPSomfyAPI(self.hass, 0, probe_data)
                 await api.discover()
                 await self.async_set_unique_id(f"espsomfy_{api.server_id}")
-                updates: dict[str, Any] = {CONF_HOST: self.host}
-                if api.interface:
-                    updates[CONF_INTERFACE] = api.interface
+                resolved_iface = (
+                    manual_iface
+                    if iface_mode == INTERFACE_MODE_MANUAL
+                    else api.interface
+                )
+                updates: dict[str, Any] = {
+                    CONF_HOST: self.host,
+                    CONF_INTERFACE_MODE: iface_mode,
+                }
+                if resolved_iface:
+                    updates[CONF_INTERFACE] = resolved_iface
                 self._abort_if_unique_id_configured(updates=updates)
                 await api.login(
                     {
@@ -116,9 +165,15 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         "pin": user_input.get(CONF_PIN, ""),
                     }
                 )
-                entry_data = dict(user_input)
-                if api.interface:
-                    entry_data[CONF_INTERFACE] = api.interface
+                entry_data: dict[str, Any] = {
+                    CONF_HOST: self.host,
+                    CONF_USERNAME: user_input.get(CONF_USERNAME, ""),
+                    CONF_PASSWORD: user_input.get(CONF_PASSWORD, ""),
+                    CONF_PIN: user_input.get(CONF_PIN, ""),
+                    CONF_INTERFACE_MODE: iface_mode,
+                }
+                if resolved_iface:
+                    entry_data[CONF_INTERFACE] = resolved_iface
                 return self.async_create_entry(
                     title=api.deviceName,
                     description=f"ESPSomfy RTS {api.server_id}",
@@ -144,7 +199,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             finally:
                 if api is not None:
                     await api.async_close()
-        return self._show_setup_form(user_input=user_input, errors=errors)
+        return await self._async_show_setup_form(user_input=user_input, errors=errors)
 
     async def async_step_zeroconf(
         self, discovery_info: ZeroconfServiceInfo
@@ -229,11 +284,20 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             and pinned_key
             and existing.data.get(CONF_HOST) != host
         ):
-            verify_data: dict[str, Any] = {CONF_HOST: host}
-            if interface or existing.data.get(CONF_INTERFACE):
-                verify_data[CONF_INTERFACE] = interface or existing.data.get(
-                    CONF_INTERFACE
-                )
+            existing_mode = existing.data.get(
+                CONF_INTERFACE_MODE, DEFAULT_INTERFACE_MODE
+            )
+            verify_data: dict[str, Any] = {
+                CONF_HOST: host,
+                CONF_INTERFACE_MODE: existing_mode,
+            }
+            chosen_iface = (
+                existing.data.get(CONF_INTERFACE)
+                if existing_mode == INTERFACE_MODE_MANUAL
+                else (interface or existing.data.get(CONF_INTERFACE))
+            )
+            if chosen_iface:
+                verify_data[CONF_INTERFACE] = chosen_iface
             verify_api = ESPSomfyAPI(self.hass, 0, verify_data)
             try:
                 verified = await verify_api.verify_identity(
@@ -250,7 +314,14 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 )
                 self._abort_if_unique_id_configured()
         updates: dict[str, Any] = {CONF_HOST: host}
-        if interface:
+        if (
+            interface
+            and (
+                existing is None
+                or existing.data.get(CONF_INTERFACE_MODE, DEFAULT_INTERFACE_MODE)
+                != INTERFACE_MODE_MANUAL
+            )
+        ):
             updates[CONF_INTERFACE] = interface
         self._abort_if_unique_id_configured(
             updates=updates, reload_on_update=True
@@ -326,10 +397,14 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 field = ex.args[0] if ex.args[0] != CONF_HOST else "base"
                 errors[field] = ex.args[1]
             else:
-                if api.interface:
-                    data[CONF_INTERFACE] = api.interface
-                else:
-                    data.pop(CONF_INTERFACE, None)
+                if (
+                    data.get(CONF_INTERFACE_MODE, DEFAULT_INTERFACE_MODE)
+                    != INTERFACE_MODE_MANUAL
+                ):
+                    if api.interface:
+                        data[CONF_INTERFACE] = api.interface
+                    else:
+                        data.pop(CONF_INTERFACE, None)
                 self.hass.config_entries.async_update_entry(entry, data=data)
                 await self.hass.config_entries.async_reload(entry.entry_id)
                 return self.async_abort(reason="reauth_successful")
@@ -388,52 +463,66 @@ class ESPSomfyOptionsFlowHandler(config_entries.OptionsFlow):
             try:
                 if not is_host_valid(user_input[CONF_HOST]):
                     raise InvalidHost
-                probe_data = dict(user_input)
-                if (
-                    self._config_entry.data.get(CONF_INTERFACE)
-                    and user_input[CONF_HOST] == self._host
-                ):
-                    probe_data[CONF_INTERFACE] = self._config_entry.data[
-                        CONF_INTERFACE
-                    ]
-                api = ESPSomfyAPI(self.hass, 0, probe_data)
-                await api.discover()
-                await api.login(
-                    {
-                        "username": user_input.get(CONF_USERNAME, ""),
-                        "password": user_input.get(CONF_PASSWORD, ""),
-                        "pin": user_input.get(CONF_PIN, ""),
+                try:
+                    iface_mode, manual_iface = parse_interface_selection(
+                        user_input.get(CONF_INTERFACE)
+                    )
+                except (TypeError, ValueError):
+                    errors[CONF_INTERFACE] = "invalid_interface"
+                else:
+                    probe_data: dict[str, Any] = {
+                        CONF_HOST: user_input[CONF_HOST],
+                        CONF_USERNAME: user_input.get(CONF_USERNAME, ""),
+                        CONF_PASSWORD: user_input.get(CONF_PASSWORD, ""),
+                        CONF_PIN: user_input.get(CONF_PIN, ""),
+                        CONF_INTERFACE_MODE: iface_mode,
                     }
-                )
-                control_mode = user_input.get(
-                    CONF_CONTROL_MODE, DEFAULT_CONTROL_MODE
-                )
-                if control_mode not in (
-                    CONTROL_MODE_ALWAYS,
-                    CONTROL_MODE_FOLLOW_STATUS,
-                ):
-                    control_mode = DEFAULT_CONTROL_MODE
-                # Credentials stay in data; behavioral setting in options.
-                options = {CONF_CONTROL_MODE: control_mode}
-                data = {
-                    CONF_HOST: user_input[CONF_HOST],
-                    CONF_USERNAME: user_input.get(CONF_USERNAME, ""),
-                    CONF_PASSWORD: user_input.get(CONF_PASSWORD, ""),
-                    CONF_PIN: user_input.get(CONF_PIN, ""),
-                }
-                if api.interface:
-                    data[CONF_INTERFACE] = api.interface
-                # The user chose this host, so trust the key it reports
-                # (e.g. a replaced ESP32). docs/plans/device-identity.md
-                if api.identity_key:
-                    data[CONF_IDENTITY_KEY] = api.identity_key
-                self.hass.config_entries.async_update_entry(
-                    self._config_entry,
-                    title=api.deviceName,
-                    data=data,
-                    options=options,
-                )
-                return self.async_create_entry(title="", data=options)
+                    if manual_iface:
+                        probe_data[CONF_INTERFACE] = manual_iface
+                    api = ESPSomfyAPI(self.hass, 0, probe_data)
+                    await api.discover()
+                    await api.login(
+                        {
+                            "username": user_input.get(CONF_USERNAME, ""),
+                            "password": user_input.get(CONF_PASSWORD, ""),
+                            "pin": user_input.get(CONF_PIN, ""),
+                        }
+                    )
+                    control_mode = user_input.get(
+                        CONF_CONTROL_MODE, DEFAULT_CONTROL_MODE
+                    )
+                    if control_mode not in (
+                        CONTROL_MODE_ALWAYS,
+                        CONTROL_MODE_FOLLOW_STATUS,
+                    ):
+                        control_mode = DEFAULT_CONTROL_MODE
+                    # Credentials stay in data; behavioral setting in options.
+                    options = {CONF_CONTROL_MODE: control_mode}
+                    data: dict[str, Any] = {
+                        CONF_HOST: user_input[CONF_HOST],
+                        CONF_USERNAME: user_input.get(CONF_USERNAME, ""),
+                        CONF_PASSWORD: user_input.get(CONF_PASSWORD, ""),
+                        CONF_PIN: user_input.get(CONF_PIN, ""),
+                        CONF_INTERFACE_MODE: iface_mode,
+                    }
+                    resolved_iface = (
+                        manual_iface
+                        if iface_mode == INTERFACE_MODE_MANUAL
+                        else api.interface
+                    )
+                    if resolved_iface:
+                        data[CONF_INTERFACE] = resolved_iface
+                    # The user chose this host, so trust the key it reports
+                    # (e.g. a replaced ESP32). docs/plans/device-identity.md
+                    if api.identity_key:
+                        data[CONF_IDENTITY_KEY] = api.identity_key
+                    self.hass.config_entries.async_update_entry(
+                        self._config_entry,
+                        title=api.deviceName,
+                        data=data,
+                        options=options,
+                    )
+                    return self.async_create_entry(title="", data=options)
             except InvalidHost:
                 errors[CONF_HOST] = "wrong_host"
             except (ConnectionError, aiohttp.ClientError, TimeoutError, OSError):
@@ -449,25 +538,79 @@ class ESPSomfyOptionsFlowHandler(config_entries.OptionsFlow):
                 if api is not None:
                     await api.async_close()
 
+        form_data = user_input if user_input is not None else self._config_entry.data
+        current_manual = _selected_manual_interface(form_data, is_user_input=user_input is not None)
+        interface_options = await _async_interface_options(
+            self.hass, current_manual=current_manual
+        )
         return self.async_show_form(
             step_id="init",
             data_schema=_get_data_schema(
                 self.hass,
-                data=self._config_entry.data,
+                data=form_data,
                 host=self._host,
                 options=self._config_entry.options,
                 include_control_mode=True,
+                interface_options=interface_options,
+                is_user_input=user_input is not None,
             ),
             errors=errors,
         )
 
 
+def _selected_manual_interface(
+    data: Mapping[str, Any] | None, *, is_user_input: bool = False
+) -> str | None:
+    """Return the manually selected interface name, or None for automatic."""
+    if not data:
+        return None
+    if is_user_input:
+        raw = data.get(CONF_INTERFACE)
+        return raw if isinstance(raw, str) and raw and raw != INTERFACE_MODE_AUTO else None
+    if data.get(CONF_INTERFACE_MODE, DEFAULT_INTERFACE_MODE) == INTERFACE_MODE_MANUAL:
+        raw = data.get(CONF_INTERFACE)
+        return raw if isinstance(raw, str) and raw else None
+    return None
+
+
+async def _async_interface_options(
+    hass: HomeAssistant, current_manual: str | None = None
+) -> list[SelectOptionDict]:
+    """Build dropdown options for Automatic + each HA network adapter."""
+    options: list[SelectOptionDict] = [
+        SelectOptionDict(value=INTERFACE_MODE_AUTO, label="Automatic"),
+    ]
+    seen: set[str] = {INTERFACE_MODE_AUTO}
+    try:
+        from homeassistant.components import network
+
+        adapters = await network.async_get_adapters(hass)
+        choices = adapter_choices(adapters)
+    except Exception:  # noqa: BLE001
+        choices = []
+
+    if not choices:
+        choices = [(name, name) for name in fallback_system_interfaces()]
+
+    for name, label in choices:
+        if name not in seen:
+            options.append(SelectOptionDict(value=name, label=label))
+            seen.add(name)
+
+    if current_manual and current_manual not in seen:
+        options.append(SelectOptionDict(value=current_manual, label=current_manual))
+
+    return options
+
+
 def _get_data_schema(
     hass: HomeAssistant,
-    data: dict[str, Any] | None = None,
+    data: Mapping[str, Any] | None = None,
     host: str = "",
-    options: dict[str, Any] | None = None,
+    options: Mapping[str, Any] | None = None,
     include_control_mode: bool = False,
+    interface_options: list[SelectOptionDict] | None = None,
+    is_user_input: bool = False,
 ) -> vol.Schema:
     """Get a schema with default values."""
     # If tracking home or no config entry is passed in, default value come from Home location
@@ -494,6 +637,20 @@ def _get_data_schema(
                 description={"suggested_value": data.get(CONF_PIN, None)},
             ): str,
         }
+
+    default_iface = (
+        _selected_manual_interface(data, is_user_input=is_user_input)
+        or INTERFACE_MODE_AUTO
+    )
+    schema[vol.Required(CONF_INTERFACE, default=default_iface)] = SelectSelector(
+        SelectSelectorConfig(
+            options=interface_options
+            or [SelectOptionDict(value=INTERFACE_MODE_AUTO, label="Automatic")],
+            mode=SelectSelectorMode.DROPDOWN,
+            custom_value=True,
+            translation_key="interface",
+        )
+    )
 
     if include_control_mode:
         current_mode = DEFAULT_CONTROL_MODE

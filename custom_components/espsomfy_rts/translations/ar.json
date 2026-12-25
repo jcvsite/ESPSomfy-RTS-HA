@@ -1,0 +1,160 @@
+{
+  "config": {
+    "abort": {
+      "no_devices_found": "لم يتم العثور على أجهزة في الشبكة",
+      "single_instance_allowed": "تم الإعداد مسبقاً. يُسمح بإعداد واحد فقط.",
+      "reauth_successful": "تمت إعادة المصادقة بنجاح"
+    },
+    "error": {
+      "cannot_connect": "فشل الاتصال",
+      "discovery_error": "لم يتم العثور على الجهاز",
+      "invalid_host": "اسم المضيف أو عنوان IP غير صالح",
+      "invalid_interface": "اسم واجهة الشبكة غير صالح",
+      "unknown": "خطأ غير متوقع",
+      "invalid_password": "اسم المستخدم أو كلمة المرور غير صحيحة",
+      "invalid_pin": "رمز PIN غير صحيح",
+      "login_error": "فشل تسجيل الدخول"
+    },
+    "step": {
+      "confirm": {
+        "data": {
+          "host": "عنوان المضيف لجهاز ESPSomfy RTS",
+          "username": "اسم المستخدم",
+          "password": "كلمة المرور",
+          "pin": "رمز PIN"
+        },
+        "title": "إعداد ESPSomfy RTS",
+        "description": "أدخل خيارات الأمان المُعدّة لجهازك"
+      },
+      "user": {
+        "data": {
+          "host": "عنوان المضيف لجهاز ESPSomfy RTS",
+          "username": "اسم المستخدم",
+          "password": "كلمة المرور",
+          "pin": "رمز PIN",
+          "interface": "واجهة الشبكة (NIC)"
+        },
+        "data_description": {
+          "interface": "الوضع التلقائي يجرّب المسار الافتراضي ويفحص جميع محوّلات الشبكة على الأجهزة متعددة البطاقات. اختر محوّلاً محدداً (أو اكتب اسمه) للربط اليدوي."
+        },
+        "description": "أدخل خيارات الأمان المُعدّة لجهازك",
+        "title": "إعداد ESPSomfy RTS"
+      },
+      "reauth_confirm": {
+        "data": {
+          "username": "اسم المستخدم",
+          "password": "كلمة المرور",
+          "pin": "رمز PIN"
+        },
+        "title": "إعادة تسجيل الدخول إلى ESPSomfy RTS",
+        "description": "رفض الجهاز {name} اسم المستخدم أو كلمة المرور أو رمز PIN المحفوظ. أدخل إعدادات الأمان الحالية للجهاز."
+      },
+      "zeroconf_confirm": {
+        "data": {
+          "host": "عنوان المضيف لجهاز ESPSomfy RTS",
+          "username": "اسم المستخدم",
+          "password": "كلمة المرور",
+          "pin": "رمز PIN"
+        },
+        "description": "هل تريد إضافة {model} بمعرّف الخادم {server_id} إلى Home Assistant؟",
+        "title": "تم اكتشاف ESPSomfy RTS"
+      }
+    }
+  },
+  "entity": {
+    "switch": {
+      "invert_direction": {
+        "name": "عكس الاتجاه"
+      },
+      "invert_position": {
+        "name": "عكس قراءة النسبة %"
+      },
+      "invert_on_off": {
+        "name": "عكس التشغيل/الإيقاف"
+      },
+      "single_button_remote": {
+        "name": "جهاز تحكم بزر واحد"
+      }
+    },
+    "number": {
+      "open_travel_time": {
+        "name": "مدة الفتح الكامل"
+      },
+      "close_travel_time": {
+        "name": "مدة الإغلاق الكامل"
+      },
+      "calibrate_position": {
+        "name": "معايرة الموضع (100%=مفتوح)"
+      }
+    }
+  },
+  "options": {
+    "error": {
+      "cannot_connect": "فشل الاتصال",
+      "discovery_error": "لم يتم العثور على الجهاز",
+      "invalid_host": "اسم المضيف أو عنوان IP غير صالح",
+      "invalid_interface": "اسم واجهة الشبكة غير صالح",
+      "unknown": "خطأ غير متوقع",
+      "invalid_password": "اسم المستخدم أو كلمة المرور غير صحيحة",
+      "invalid_pin": "رمز PIN غير صحيح",
+      "login_error": "فشل تسجيل الدخول"
+    },
+    "step": {
+      "init": {
+        "data": {
+          "host": "عنوان المضيف لجهاز ESPSomfy RTS",
+          "username": "اسم المستخدم",
+          "password": "كلمة المرور",
+          "pin": "رمز PIN",
+          "interface": "واجهة الشبكة (NIC)",
+          "control_mode": "أزرار التحكم بالستارة"
+        },
+        "data_description": {
+          "interface": "الوضع التلقائي يجرّب المسار الافتراضي ويفحص جميع محوّلات الشبكة على الأجهزة متعددة البطاقات. اختر محوّلاً محدداً (أو اكتب اسمه) للربط اليدوي.",
+          "control_mode": "التفعيل الدائم يُبقي أزرار الفتح والإغلاق والإيقاف قابلة للنقر. اتباع الحالة يعطّل الأزرار حسب حالة الفتح أو الإغلاق أو الحركة."
+        },
+        "title": "إعداد ESPSomfy RTS",
+        "description": "أدخل خيارات الأمان المُعدّة لجهازك"
+      }
+    }
+  },
+  "selector": {
+    "interface": {
+      "options": {
+        "auto": "تلقائي (تجربة جميع المحوّلات)"
+      }
+    },
+    "control_mode": {
+      "options": {
+        "always": "تفعيل أزرار التحكم دائماً",
+        "follow_status": "اتباع حالة الستارة"
+      }
+    }
+  },
+  "services": {
+    "apply_scene": {
+      "name": "تطبيق مشهد",
+      "description": "تشغيل مشهد محفوظ على وحدة تحكم ESPSomfy",
+      "fields": {
+        "scene_id": {
+          "name": "معرّف المشهد",
+          "description": "رقم المشهد (1–8)"
+        }
+      }
+    },
+    "room_command": {
+      "name": "أمر الغرفة",
+      "description": "فتح أو إغلاق أو My أو إيقاف جميع الستائر في غرفة",
+      "fields": {
+        "room_id": {
+          "name": "معرّف الغرفة",
+          "description": "رقم الغرفة (0 = جميع الغرف)"
+        },
+        "command": {
+          "name": "الأمر",
+          "description": "up أو my أو down أو stop"
+        }
+      }
+    }
+  }
+}

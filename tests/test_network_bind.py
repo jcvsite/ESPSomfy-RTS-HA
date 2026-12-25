@@ -34,6 +34,8 @@ _spec.loader.exec_module(network_bind)
         ("a" * 16, False),
         ("", False),
         ("eth0\x00", False),
+        ("eth 0", False),
+        ("eth/0", False),
         (None, False),
         (123, False),
     ],
@@ -69,6 +71,47 @@ def test_candidate_interfaces_accepts_ipv6_only_and_handles_empty():
         {"name": "eth0", "enabled": True, "default": True, "ipv4": [], "ipv6": [{"address": "fe80::1"}]},
     ]
     assert network_bind.candidate_interfaces(adapters) == ["eth0"]
+
+
+def test_adapter_choices_includes_ips_in_priority_order():
+    adapters = [
+        {"name": "enp6s19", "enabled": False, "default": False, "ipv4": [{"address": "192.168.3.74"}], "ipv6": []},
+        {"name": "enp6s18", "enabled": True, "default": True, "ipv4": [{"address": "192.168.1.85"}], "ipv6": []},
+        {"name": "eth2", "enabled": True, "default": False, "ipv4": [], "ipv6": [{"address": "fe80::2"}]},
+        {"name": "lo", "enabled": True, "default": False, "ipv4": [{"address": "127.0.0.1"}], "ipv6": []},
+    ]
+    assert network_bind.adapter_choices(adapters) == [
+        ("enp6s18", "enp6s18 (192.168.1.85)"),
+        ("eth2", "eth2 (fe80::2)"),
+        ("enp6s19", "enp6s19 (192.168.3.74)"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("selection", "expected"),
+    [
+        (None, ("auto", None)),
+        ("", ("auto", None)),
+        ("   ", ("auto", None)),
+        ("auto", ("auto", None)),
+        ("AUTO", ("auto", None)),
+        ("enp6s18", ("manual", "enp6s18")),
+        ("  enp6s18  ", ("manual", "enp6s18")),
+    ],
+)
+def test_parse_interface_selection_valid(selection, expected):
+    assert network_bind.parse_interface_selection(selection) == expected
+
+
+@pytest.mark.parametrize("bad", ["bad nic", "eth/0", "a" * 16])
+def test_parse_interface_selection_invalid(bad):
+    with pytest.raises(ValueError):
+        network_bind.parse_interface_selection(bad)
+
+
+def test_parse_interface_selection_invalid_type():
+    with pytest.raises(TypeError):
+        network_bind.parse_interface_selection(42)
 
 
 def test_ws_sockopt_for_interface(monkeypatch):

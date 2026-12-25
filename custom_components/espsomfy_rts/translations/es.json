@@ -9,6 +9,7 @@
       "cannot_connect": "Fallo al conectar",
       "discovery_error": "Dispositivo no encontrado",
       "invalid_host": "Hostname o dirección IP address inválida.",
+      "invalid_interface": "Nombre de interfaz de red inválido",
       "unknown": "Error inesperado",
       "invalid_password": "Nombre de usuario o password inválida",
       "invalid_pin": "Pin inválido",
@@ -30,7 +31,11 @@
           "host": "Dirección de Host para el dispositivo ESPSomfy RTS",
           "username": "Usuario",
           "password": "Password",
-          "pin": "Pin"
+          "pin": "Pin",
+          "interface": "Interfaz de red (NIC)"
+        },
+        "data_description": {
+          "interface": "Automático intenta la ruta predeterminada y prueba todos los adaptadores en hosts con varias NIC. Elige un adaptador (o escribe su nombre) para fijarlo manualmente."
         },
         "description": "Proporciona las opciones de seguridad configuradas para tu dispositivo",
         "title": "Configura ESPSomfy RTS"
@@ -88,6 +93,7 @@
       "cannot_connect": "Fallo al conectar",
       "discovery_error": "Dispositivo no encontrado",
       "invalid_host": "Hostname o dirección IP address inválida.",
+      "invalid_interface": "Nombre de interfaz de red inválido",
       "unknown": "Error inesperado",
       "invalid_password": "Nombre de usuario o password inválida",
       "invalid_pin": "Pin inválido",
@@ -100,9 +106,11 @@
           "username": "Usuario",
           "password": "Password",
           "pin": "Pin",
+          "interface": "Interfaz de red (NIC)",
           "control_mode": "Controles de cover"
         },
         "data_description": {
+          "interface": "Automático intenta la ruta predeterminada y prueba todos los adaptadores en hosts con varias NIC. Elige un adaptador (o escribe su nombre) para fijarlo manualmente.",
           "control_mode": "Siempre habilitado mantiene Abrir/Cerrar/Parar clicables. Seguir estado desactiva botones según abierto, cerrado o en movimiento."
         },
         "title": "Configura ESPSomfy RTS",
@@ -111,6 +119,11 @@
     }
   },
   "selector": {
+    "interface": {
+      "options": {
+        "auto": "Automático (probar todos los adaptadores)"
+      }
+    },
     "control_mode": {
       "options": {
         "always": "Siempre habilitar controles",

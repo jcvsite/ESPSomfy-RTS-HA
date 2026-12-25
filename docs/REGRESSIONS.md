@@ -67,7 +67,8 @@ Automated: `python -m pytest tests` (signature checks). With the firmware:
 
 Automated: `python -m pytest tests/test_network_bind.py` (adapter filtering/ordering, socket factory + FD cleanup, WebSocket `sockopt`, parallel probe cancellation). On a dual-NIC Home Assistant host (e.g. Proxmox VM with `enp6s18` and `enp6s19`):
 
-1. Add the ESPSomfy RTS integration using the hub's IP when the OS default route picks the non-working NIC → setup succeeds and the log records `ESPSomfy RTS at <host> is reachable via network interface <iface>`.
-2. Open/close a cover from HA and with the physical remote → HTTP commands (`:8081`) and WebSocket live state (`:8080`) both work.
-3. Restart HA or reload the integration → reconnects immediately using the stored interface with no `Unclosed client session` warnings in the log.
-4. On a normal single-NIC HA host → uses HA's shared default session (`interface` is not stored) with no extra delay.
+1. Add the ESPSomfy RTS integration using the hub's IP with **Network interface (NIC)** left on **Automatic** when the OS default route picks the non-working NIC → setup succeeds and the log records `ESPSomfy RTS at <host> is reachable via network interface <iface>`.
+2. Open **Configure** → dropdown shows **Automatic** plus each NIC with its IP (e.g. `enp6s18 (192.168.1.85)`, `enp6s19 (192.168.3.74)`). Selecting the non-working NIC manually fails with "Failed to connect"; selecting the working NIC manually succeeds and pins that adapter across restarts.
+3. Open/close a cover from HA and with the physical remote → HTTP commands (`:8081`) and WebSocket live state (`:8080`) both work.
+4. Restart HA or reload the integration → reconnects immediately with no `Unclosed client session` warnings in the log.
+5. On a normal single-NIC HA host → uses HA's shared default session (`interface` is not stored) with no extra delay.

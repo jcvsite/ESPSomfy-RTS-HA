@@ -15,6 +15,10 @@ DEFAULT_CONTROL_MODE = CONTROL_MODE_ALWAYS
 CONF_IDENTITY_KEY = "identity_key"
 # Optional Linux network interface (e.g. "enp6s18") when multi-NIC fallback is needed.
 CONF_INTERFACE = "interface"
+CONF_INTERFACE_MODE = "interface_mode"
+INTERFACE_MODE_AUTO = "auto"
+INTERFACE_MODE_MANUAL = "manual"
+DEFAULT_INTERFACE_MODE = INTERFACE_MODE_AUTO
 API_IDENTITY = "/identity"
 API_CONTROLLER = "/controller"
 API_SHADES = "/shades"

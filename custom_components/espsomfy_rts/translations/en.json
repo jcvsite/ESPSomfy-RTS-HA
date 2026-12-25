@@ -9,6 +9,7 @@
       "cannot_connect": "Failed to connect",
       "discovery_error": "Device not found",
       "invalid_host": "Invalid hostname or IP address",
+      "invalid_interface": "Invalid network interface name",
       "unknown": "Unexpected error",
       "invalid_password": "Invalid username or password",
       "invalid_pin": "Invalid Pin",
@@ -30,7 +31,11 @@
           "host": "Host address for the ESPSomfy RTS device",
           "username": "Username",
           "password": "Password",
-          "pin": "Pin Number"
+          "pin": "Pin Number",
+          "interface": "Network interface (NIC)"
+        },
+        "data_description": {
+          "interface": "Automatic tries the default route and probes all adapters on multi-NIC hosts. Pick a specific adapter (or type its name) to bind manually."
         },
         "description": "Provide the configured security options for your device",
         "title": "Configure ESPSomfy RTS"
@@ -88,6 +93,7 @@
       "cannot_connect": "Failed to connect",
       "discovery_error": "Device not found",
       "invalid_host": "Invalid hostname or IP address",
+      "invalid_interface": "Invalid network interface name",
       "unknown": "Unexpected error",
       "invalid_password": "Invalid username or password",
       "invalid_pin": "Invalid Pin",
@@ -100,9 +106,11 @@
           "username": "Username",
           "password": "Password",
           "pin": "Pin Number",
+          "interface": "Network interface (NIC)",
           "control_mode": "Cover controls"
         },
         "data_description": {
+          "interface": "Automatic tries the default route and probes all adapters on multi-NIC hosts. Pick a specific adapter (or type its name) to bind manually.",
           "control_mode": "Always enable keeps Open/Close/Stop clickable. Follow cover status greys buttons based on open, closed, or moving."
         },
         "title": "Configure ESPSomfy RTS",
@@ -111,6 +119,11 @@
     }
   },
   "selector": {
+    "interface": {
+      "options": {
+        "auto": "Automatic (try all adapters)"
+      }
+    },
     "control_mode": {
       "options": {
         "always": "Always enable controls",

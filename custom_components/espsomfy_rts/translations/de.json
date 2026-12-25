@@ -9,6 +9,7 @@
       "cannot_connect": "Verbindungsfehler",
       "discovery_error": "ESPSomfy RTS nicht gefunden",
       "invalid_host": "Hostname oder IP falsch",
+      "invalid_interface": "Ungültiger Name der Netzwerkschnittstelle",
       "unknown": "Unbekannter Fehler",
       "invalid_password": "Name oder Passwort falsch",
       "invalid_pin": "PIN Fehler",
@@ -30,7 +31,11 @@
           "host": "ESPSomfy RTS Hostname oder IP",
           "username": "Name",
           "password": "Passwort",
-          "pin": "PIN"
+          "pin": "PIN",
+          "interface": "Netzwerkschnittstelle (NIC)"
+        },
+        "data_description": {
+          "interface": "Automatisch versucht die Standardroute und prüft alle Adapter bei mehreren Netzwerkkarten. Wähle einen Adapter (oder gib den Namen ein), um manuell zu binden."
         },
         "title": "ESPSomfy RTS Konfiguration",
         "description": "Geben Sie Ihre Daten ein."
@@ -88,6 +93,7 @@
       "cannot_connect": "Verbindungsfehler",
       "discovery_error": "ESPSomfy RTS nicht gefunden",
       "invalid_host": "Hostname oder IP falsch",
+      "invalid_interface": "Ungültiger Name der Netzwerkschnittstelle",
       "unknown": "Unbekannter Fehler",
       "invalid_password": "Name oder Passwort falsch",
       "invalid_pin": "PIN Fehler",
@@ -100,9 +106,11 @@
           "username": "Name",
           "password": "Passwort",
           "pin": "PIN",
+          "interface": "Netzwerkschnittstelle (NIC)",
           "control_mode": "Cover-Steuerung"
         },
         "data_description": {
+          "interface": "Automatisch versucht die Standardroute und prüft alle Adapter bei mehreren Netzwerkkarten. Wähle einen Adapter (oder gib den Namen ein), um manuell zu binden.",
           "control_mode": "Immer aktiviert lässt Öffnen/Schließen/Stopp klickbar. Status folgen deaktiviert Tasten je nach offen/geschlossen/bewegend."
         },
         "title": "ESPSomfy RTS Konfiguration",
@@ -111,6 +119,11 @@
     }
   },
   "selector": {
+    "interface": {
+      "options": {
+        "auto": "Automatisch (alle Adapter testen)"
+      }
+    },
     "control_mode": {
       "options": {
         "always": "Steuerung immer aktivieren",

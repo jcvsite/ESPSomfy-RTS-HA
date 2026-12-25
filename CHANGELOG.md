@@ -4,7 +4,9 @@ Fork of [rstrouse/ESPSomfy-RTS-HA](https://github.com/rstrouse/ESPSomfy-RTS-HA) 
 
 ---
 
-## Unreleased
+## 2.6.3 — 2026-12-25
+
+Works with the same firmware as 2.6.1/2.6.2 (**[jcvsite/ESPSomfy-RTS](https://github.com/jcvsite/ESPSomfy-RTS) v3.4.5+**); no firmware update needed.
 
 ### Added
 - **Multi-NIC support with Automatic or Manual NIC selector (2026-12-25).** Both the Add Integration and Configure dialogs now include a **Network interface (NIC)** dropdown listing **Automatic (try all adapters)** plus each Home Assistant adapter with its IP (e.g. `enp6s18 (192.168.1.85)`), or a manually entered interface name. In **Automatic** mode, when the OS default route cannot reach the hub, the integration probes all adapters in parallel via Linux `SO_BINDTODEVICE`, binds HTTP (`:8081`) and WebSocket (`:8080`) to the working adapter, and caches it for fast restarts. Picking a specific NIC pins both HTTP and WebSocket strictly to that adapter. Single-NIC setups default to Automatic and keep using HA's shared session with no overhead. (Translations: en/ar/de/es/fr.)

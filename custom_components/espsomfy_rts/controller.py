@@ -24,7 +24,6 @@ from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PIN, CONF_USERNAM
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import (
-    aiohttp_client,
     device_registry as dr,
     entity_registry as er,
 )
@@ -48,6 +47,7 @@ from .const import (
     API_SHADECOMMAND,
     API_SHADES,
     API_TILTCOMMAND,
+    CONF_INTERFACE,
     DOMAIN,
     EVT_CONNECTED,
     EVT_ETHERNET,
@@ -70,6 +70,15 @@ from .const import (
 
 from .helpers import parse_firmware_version
 from .identity import new_nonce, verify_identity_proof
+from .network_bind import (
+    SO_BINDTODEVICE,
+    async_probe_interfaces,
+    candidate_interfaces,
+    fallback_system_interfaces,
+    is_valid_interface_name,
+    make_socket_factory,
+    ws_sockopt_for_interface,
+)
 
 _LOGGER = logging.getLogger(__name__)
 logging.getLogger("websocket").setLevel(logging.CRITICAL)
@@ -80,6 +89,25 @@ _COORDINATOR_TAKES_ENTRY = (
 
 # Per-request limit for calls to the hub (aiohttp's default is 5 minutes).
 _REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
+# Shorter timeout while probing alternate NICs on a multi-NIC host.
+_PROBE_TIMEOUT = aiohttp.ClientTimeout(total=5)
+
+# aiohttp 3.12.7+ accepts socket_factory on TCPConnector (needed for SO_BINDTODEVICE).
+_CONNECTOR_SUPPORTS_SOCKET_FACTORY = (
+    "socket_factory" in inspect.signature(aiohttp.TCPConnector.__init__).parameters
+)
+
+_TRANSPORT_ERRORS = (
+    aiohttp.ClientConnectorError,
+    aiohttp.ClientOSError,
+    TimeoutError,
+    OSError,
+)
+
+
+def _can_bind_interface() -> bool:
+    """True when Linux SO_BINDTODEVICE + aiohttp socket_factory are available."""
+    return SO_BINDTODEVICE is not None and _CONNECTOR_SUPPORTS_SOCKET_FACTORY
 
 # HA 2026.12+ links child devices by registry device id (`via_device_id`); the
 # identifier tuple `via_device` is deprecated and stops working in 2027.8.0.
@@ -94,7 +122,14 @@ class SocketListener(threading.Thread):
     """A listener of sockets."""
 
     def __init__(
-        self, hass: HomeAssistant, url: str, onpacket, onopen, onclose, onerror
+        self,
+        hass: HomeAssistant,
+        url: str,
+        onpacket,
+        onopen,
+        onclose,
+        onerror,
+        interface: str | None = None,
     ) -> None:
         """Initialize a new socket listener."""
         super().__init__()
@@ -103,6 +138,7 @@ class SocketListener(threading.Thread):
         self.onopen = onopen
         self.onclose = onclose
         self.onerror = onerror
+        self.interface = interface
         self.connected = False
         self.main_loop = None
         self.ws_app = None
@@ -200,7 +236,10 @@ class SocketListener(threading.Thread):
 
     def ws_begin(self) -> None:
         """Begin the socket."""
-        self.running_future = self.ws_app.run_forever(ping_interval=20, ping_timeout=15)
+        kwargs: dict[str, Any] = {"ping_interval": 20, "ping_timeout": 15}
+        if sockopt := ws_sockopt_for_interface(self.interface):
+            kwargs["sockopt"] = sockopt
+        self.running_future = self.ws_app.run_forever(**kwargs)
         # print("Fell out of run_runforever")
         if not self._should_stop:
             self.hass.loop.call_soon_threadsafe(self._schedule_reconnect)
@@ -357,6 +396,7 @@ class ESPSomfyController(DataUpdateCoordinator):
             self.ws_onopen,
             self.ws_onclose,
             self.ws_onerror,
+            interface=self.api.interface,
         )
         self.ws_listener.set_filter(
             [
@@ -615,6 +655,11 @@ class ESPSomfyController(DataUpdateCoordinator):
 
     def ws_onerror(self, exception):
         """Error on the socket connection."""
+        _LOGGER.debug(
+            "ESPSomfy RTS socket error (%s): %s",
+            self.api.interface or "default",
+            exception,
+        )
         data = {"event": EVT_CONNECTED, "connected": False}
         self.async_set_updated_data(data=data)
 
@@ -633,7 +678,14 @@ class ESPSomfyAPI:
         self.data = data
         self.set_host(data[CONF_HOST])
         self._config: Any = {}
-        self._session = async_get_clientsession(self.hass, verify_ssl=False)
+        raw_iface = data.get(CONF_INTERFACE)
+        self._interface: str | None = (
+            raw_iface
+            if _can_bind_interface() and is_valid_interface_name(raw_iface)
+            else None
+        )
+        self._owns_session = False
+        self._session = self._build_session(self._interface)
         self._authType = 0
         self._needsKey = False
         self._headers = {"apikey": ""}
@@ -646,6 +698,121 @@ class ESPSomfyAPI:
         self._radio_lock = asyncio.Lock()
         self._login_lock = asyncio.Lock()
         self._last_relogin = 0.0
+
+    @property
+    def interface(self) -> str | None:
+        """Linux network interface bound for this hub, or None for default route."""
+        return self._interface
+
+    def _build_session(self, interface: str | None) -> aiohttp.ClientSession:
+        """Create an interface-bound session, or return HA's shared session."""
+        if interface and _can_bind_interface():
+            connector = aiohttp.TCPConnector(
+                ssl=False,
+                socket_factory=make_socket_factory(interface),
+            )
+            self._owns_session = True
+            return aiohttp.ClientSession(connector=connector)
+        self._owns_session = False
+        return async_get_clientsession(self.hass, verify_ssl=False)
+
+    async def async_close(self) -> None:
+        """Close our interface-bound HTTP session if we created one."""
+        if (
+            self._owns_session
+            and self._session is not None
+            and not self._session.closed
+        ):
+            await self._session.close()
+        self._owns_session = False
+
+    async def _use_interface(self, interface: str | None) -> None:
+        """Switch HTTP requests to ``interface`` (None = OS default route)."""
+        target = (
+            interface
+            if (
+                interface
+                and _can_bind_interface()
+                and is_valid_interface_name(interface)
+            )
+            else None
+        )
+        if (
+            target == self._interface
+            and self._session is not None
+            and not self._session.closed
+        ):
+            return
+        await self.async_close()
+        self._interface = target
+        self._session = self._build_session(target)
+
+    async def _candidate_interfaces(self) -> list[str]:
+        """Return candidate network interfaces from Home Assistant."""
+        try:
+            from homeassistant.components import network
+
+            adapters = await network.async_get_adapters(self.hass)
+            candidates = candidate_interfaces(adapters)
+            if candidates:
+                return candidates
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Could not read HA network adapters: %s", err)
+        return fallback_system_interfaces()
+
+    async def _probe_discovery(
+        self,
+        candidates: list[str],
+        skip_interface: str | None = None,
+        try_default: bool = False,
+    ) -> tuple[str | None, dict[str, Any]] | None:
+        """Probe ``/discovery`` across interfaces in parallel; return first hit."""
+        to_try: list[str | None] = []
+        if try_default:
+            to_try.append(None)
+        for iface in candidates:
+            if iface != skip_interface:
+                to_try.append(iface)
+        if not to_try:
+            return None
+
+        url = f"{self._api_url}{API_DISCOVERY}"
+
+        async def _probe_one(iface: str | None) -> dict[str, Any] | None:
+            if iface is None:
+                session = async_get_clientsession(self.hass, verify_ssl=False)
+                async with session.get(
+                    url, headers=self._headers, timeout=_PROBE_TIMEOUT
+                ) as resp:
+                    if resp.status != 200:
+                        return None
+                    data = await resp.json()
+                    return (
+                        data
+                        if isinstance(data, dict) and "serverId" in data
+                        else None
+                    )
+
+            connector = aiohttp.TCPConnector(
+                ssl=False,
+                socket_factory=make_socket_factory(iface),
+            )
+            async with (
+                aiohttp.ClientSession(connector=connector) as session,
+                session.get(
+                    url, headers=self._headers, timeout=_PROBE_TIMEOUT
+                ) as resp,
+            ):
+                if resp.status != 200:
+                    return None
+                data = await resp.json()
+                return (
+                    data
+                    if isinstance(data, dict) and "serverId" in data
+                    else None
+                )
+
+        return await async_probe_interfaces(to_try, _probe_one)
 
     @property
     def shades(self) -> Any:
@@ -1114,16 +1281,57 @@ class ESPSomfyAPI:
         False on any error, including firmware without /identity.
         """
         nonce = new_nonce()
+        url = f"{self._api_url}{API_IDENTITY}"
+        data: Any = None
         try:
             async with self._session.get(
-                f"{self._api_url}{API_IDENTITY}",
+                url,
                 params={"nonce": nonce},
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as resp:
                 if resp.status != 200:
                     return False
                 data = await resp.json(content_type=None)
-        except (aiohttp.ClientError, TimeoutError, ValueError):
+        except _TRANSPORT_ERRORS:
+            if not _can_bind_interface():
+                return False
+            candidates = await self._candidate_interfaces()
+            to_try: list[str | None] = []
+            if self._interface is not None:
+                to_try.append(None)
+            to_try.extend(i for i in candidates if i != self._interface)
+
+            async def _probe_id(iface: str | None) -> Any:
+                if iface is None:
+                    session = async_get_clientsession(self.hass, verify_ssl=False)
+                    async with session.get(
+                        url, params={"nonce": nonce}, timeout=_PROBE_TIMEOUT
+                    ) as resp:
+                        return (
+                            await resp.json(content_type=None)
+                            if resp.status == 200
+                            else None
+                        )
+                connector = aiohttp.TCPConnector(
+                    ssl=False, socket_factory=make_socket_factory(iface)
+                )
+                async with (
+                    aiohttp.ClientSession(connector=connector) as session,
+                    session.get(
+                        url, params={"nonce": nonce}, timeout=_PROBE_TIMEOUT
+                    ) as resp,
+                ):
+                    return (
+                        await resp.json(content_type=None)
+                        if resp.status == 200
+                        else None
+                    )
+
+            probed = await async_probe_interfaces(to_try, _probe_id)
+            if probed is None:
+                return False
+            _iface, data = probed
+        except (aiohttp.ClientError, ValueError):
             return False
         if not isinstance(data, dict):
             return False
@@ -1134,17 +1342,53 @@ class ESPSomfyAPI:
         )
 
     async def discover(self) -> Any | None:
-        """Discover the device on the network."""
+        """Discover the device on the network, probing other NICs if needed."""
         url = f"{self._api_url}{API_DISCOVERY}"
-        async with self._session.get(
-            url, headers=self._headers, timeout=_REQUEST_TIMEOUT
-        ) as resp:
-            if resp.status == 200:
-                data = await resp.json()
-                self.apply_data(data)
-                return data
-            _LOGGER.error(await resp.text())
-            raise DiscoveryError(f"{url} - {await resp.text()}")
+        can_bind = _can_bind_interface()
+        candidates = await self._candidate_interfaces() if can_bind else []
+        # On multi-NIC hosts, don't wait 30 s on a dead route before trying other NICs.
+        first_timeout = (
+            _PROBE_TIMEOUT
+            if len(candidates) > 1 or self._interface is not None
+            else _REQUEST_TIMEOUT
+        )
+        try:
+            async with self._session.get(
+                url, headers=self._headers, timeout=first_timeout
+            ) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    self.apply_data(data)
+                    return data
+                text = await resp.text()
+                _LOGGER.error(text)
+                raise DiscoveryError(f"{url} - {text}")
+        except _TRANSPORT_ERRORS as err:
+            if not can_bind:
+                raise
+            probed = await self._probe_discovery(
+                candidates=candidates,
+                skip_interface=self._interface,
+                try_default=self._interface is not None,
+            )
+            if probed is None:
+                _LOGGER.debug(
+                    "ESPSomfy RTS at %s unreachable on %s and interfaces %s: %s",
+                    self._host,
+                    self._interface or "default",
+                    candidates,
+                    err,
+                )
+                raise
+            iface, data = probed
+            _LOGGER.info(
+                "ESPSomfy RTS at %s is reachable via network interface %s",
+                self._host,
+                iface or "default",
+            )
+            await self._use_interface(iface)
+            self.apply_data(data)
+            return data
 
     async def load_shades(self) -> Any | None:
         """Load all the shades from the controller."""
@@ -1481,30 +1725,41 @@ class ESPSomfyAPI:
     async def get_initial(self):
         """Get the initial config from ESPSomfy RTS."""
         try:
-            self._session = aiohttp_client.async_get_clientsession(self.hass)
-            await self._login_stored()
-            async with self._session.get(
-                f"{self._api_url}{API_DISCOVERY}",
-                headers=self._headers,
-                timeout=_REQUEST_TIMEOUT,
-            ) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    self.apply_data(data)
-                    entry = self.hass.config_entries.async_get_entry(
-                        self._config_entry_id
-                    )
-                    if not self._configured:
-                        _LOGGER.debug("ESPSomfy RTS Setting up entities")
-                        await self.hass.config_entries.async_forward_entry_setups(
-                            entry, PLATFORMS
-                        )
-                        self._configured = True
-                else:
-                    _LOGGER.error(await resp.text())
-        except (aiohttp.ClientError, TimeoutError):
+            await self.discover()
+            if await self._login_stored():
+                # Refresh discovery with the freshly obtained API key so
+                # permission-gated fields reflect the authenticated session.
+                async with self._session.get(
+                    f"{self._api_url}{API_DISCOVERY}",
+                    headers=self._headers,
+                    timeout=_REQUEST_TIMEOUT,
+                ) as resp:
+                    if resp.status == 200:
+                        self.apply_data(await resp.json())
+                    else:
+                        _LOGGER.error(await resp.text())
+            entry = self.hass.config_entries.async_get_entry(
+                self._config_entry_id
+            )
+            if not self._configured:
+                _LOGGER.debug("ESPSomfy RTS Setting up entities")
+                await self.hass.config_entries.async_forward_entry_setups(
+                    entry, PLATFORMS
+                )
+                self._configured = True
+        except (
+            DiscoveryError,
+            aiohttp.ClientError,
+            TimeoutError,
+            OSError,
+            ValueError,
+        ) as err:
             # Older aiohttp raises a plain TimeoutError for the request timeout.
-            pass
+            _LOGGER.debug(
+                "ESPSomfy RTS initial discovery failed for %s: %s",
+                self._host,
+                err,
+            )
 
 
 class InvalidHost(HomeAssistantError):

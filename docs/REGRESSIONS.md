@@ -62,3 +62,12 @@ Automated: `python -m pytest tests` (signature checks). With the firmware:
 3. From another LAN host, announce `_espsomfy_rts._tcp` with the hub's `serverId` → HA logs "could not prove it is the paired hub" and keeps the old host.
 4. Erase and reflash the ESP32 (new key) → HA logs "different identity key" and keeps working on the same IP; entering the host under Configure accepts the new key.
 5. On current firmware (no `idKey`): nothing is stored and IP changes are followed as before.
+
+## R6 — Multi-NIC Home Assistant automatic interface fallback (2026-12-25)
+
+Automated: `python -m pytest tests/test_network_bind.py` (adapter filtering/ordering, socket factory + FD cleanup, WebSocket `sockopt`, parallel probe cancellation). On a dual-NIC Home Assistant host (e.g. Proxmox VM with `enp6s18` and `enp6s19`):
+
+1. Add the ESPSomfy RTS integration using the hub's IP when the OS default route picks the non-working NIC → setup succeeds and the log records `ESPSomfy RTS at <host> is reachable via network interface <iface>`.
+2. Open/close a cover from HA and with the physical remote → HTTP commands (`:8081`) and WebSocket live state (`:8080`) both work.
+3. Restart HA or reload the integration → reconnects immediately using the stored interface with no `Unclosed client session` warnings in the log.
+4. On a normal single-NIC HA host → uses HA's shared default session (`interface` is not stored) with no extra delay.

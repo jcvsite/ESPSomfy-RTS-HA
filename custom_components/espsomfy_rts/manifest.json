@@ -3,7 +3,7 @@
   "name": "ESPSomfy RTS",
   "codeowners": ["@jcvsite"],
   "config_flow": true,
-  "dependencies": [],
+  "dependencies": ["network"],
   "documentation": "https://github.com/jcvsite/ESPSomfy-RTS-HA",
   "homekit": {},
   "integration_type": "hub",

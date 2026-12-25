@@ -13,7 +13,7 @@ from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceEntry
 import voluptuous as vol
 
-from .const import CONF_IDENTITY_KEY, DOMAIN, PLATFORMS
+from .const import CONF_IDENTITY_KEY, CONF_INTERFACE, DOMAIN, PLATFORMS
 from .controller import ESPSomfyAPI, ESPSomfyController
 from .helpers import room_rf_command
 
@@ -127,12 +127,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = controller
     await api.get_initial()
     if not api.is_configured:
+        await api.async_close()
+        hass.data[DOMAIN].pop(entry.entry_id, None)
         raise ConfigEntryNotReady(
             f"Could not find ESPSomfy RTS device with address {api.get_api_url()}"
         )
 
     if entry.title != api.deviceName:
         hass.config_entries.async_update_entry(entry, title=api.deviceName)
+
+    # Remember the working network interface (or clear a stale one) before the
+    # update listener is attached so future restarts connect immediately.
+    if api.interface != entry.data.get(CONF_INTERFACE):
+        new_data = dict(entry.data)
+        if api.interface:
+            new_data[CONF_INTERFACE] = api.interface
+        else:
+            new_data.pop(CONF_INTERFACE, None)
+        hass.config_entries.async_update_entry(entry, data=new_data)
 
     # Pin the hub's identity key the first time firmware reports one, so a later
     # IP change from discovery is only followed for this hub. Done before the
@@ -154,6 +166,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def _async_ws_close(_: Event) -> None:
         await controller.ws_close()
+        await controller.api.async_close()
 
     entry.async_on_unload(
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _async_ws_close)
@@ -184,6 +197,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # used to leave the entry running with a dead socket.
     if unload_ok:
         await controller.ws_close()
+        await controller.api.async_close()
         hass.data[DOMAIN].pop(entry.entry_id, None)
     return unload_ok
 

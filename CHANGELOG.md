@@ -6,6 +6,9 @@ Fork of [rstrouse/ESPSomfy-RTS-HA](https://github.com/rstrouse/ESPSomfy-RTS-HA) 
 
 ## Unreleased
 
+### Added
+- **Automatic multi-NIC fallback on Home Assistant (2026-12-25).** When Home Assistant has multiple network interfaces (e.g. a dual-NIC Proxmox VM) and the OS default route cannot reach the hub, the integration automatically probes Home Assistant's network adapters in parallel (Linux `SO_BINDTODEVICE`), binds both HTTP (`:8081`) and WebSocket (`:8080`) connections to the working interface, and remembers it so future restarts connect immediately. If the working path later changes back to the default route or another NIC, it re-probes automatically. Single-NIC setups keep using HA's shared default session with no overhead.
+
 ### Fixed
 - **HA logs in again when the hub rejects its API key.** If a command, settings change, backup or shade/group list request gets "401 unauthorized", HA fetches a new key with the stored username/password/PIN and retries once, at most one login per 30 s. If the hub rejects the stored login, HA shows the re-login prompt. Before, every command failed until the integration was reloaded. Needed before firmware changes how API keys are made (firmware TODO F5).
 - **Hub without stored login asks you to log in.** If the hub turns on a PIN or password after HA was set up without one, HA now shows the re-login prompt instead of failing every command. (2026-12-04)

@@ -11,4 +11,5 @@
 - [x] Verified hub identity, HA side (dormant until firmware supports it): key pinning, signed challenge on discovery host change, `tests/test_identity.py` passing (2026-12-04, `docs/plans/device-identity.md`)
 - [~] Verified hub identity, firmware side (`jcvsite/ESPSomfy-RTS`): P-256 key in NVS, `idKey` in `/discovery`, `GET /identity?nonce=` — built on firmware branch `security-hardening` (2026-12-04), unreleased until a device test; then run `docs/REGRESSIONS.md` R3
 - [~] Log in again on HTTP 401 (fetch a new `apikey` and retry once) instead of only at setup — code done 2026-12-04 (`ESPSomfyAPI._api`); verify with `docs/REGRESSIONS.md` R4. **Must be released before** the firmware switches to a random token secret (firmware TODO F5).
+- [~] Automatic multi-NIC fallback on Home Assistant (`SO_BINDTODEVICE` parallel probe + HTTP/WebSocket binding + remembered interface, `network_bind.py`, `tests/test_network_bind.py` passing) — code done 2026-12-25; verify on dual-NIC Proxmox HA (`docs/REGRESSIONS.md` R6)
 - [ ] Add an automated test suite (`pytest-homeassistant-custom-component`) so fixes like the one above get regression tests

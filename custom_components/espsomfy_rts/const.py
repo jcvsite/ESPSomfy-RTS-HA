@@ -13,6 +13,8 @@ CONTROL_MODE_FOLLOW_STATUS = "follow_status"
 DEFAULT_CONTROL_MODE = CONTROL_MODE_ALWAYS
 # Pinned hub public key (docs/plans/device-identity.md); absent on current firmware.
 CONF_IDENTITY_KEY = "identity_key"
+# Optional Linux network interface (e.g. "enp6s18") when multi-NIC fallback is needed.
+CONF_INTERFACE = "interface"
 API_IDENTITY = "/identity"
 API_CONTROLLER = "/controller"
 API_SHADES = "/shades"

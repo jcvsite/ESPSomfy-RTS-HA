@@ -28,6 +28,7 @@ from homeassistant.util.network import is_host_valid
 
 from .const import (
     CONF_IDENTITY_KEY,
+    CONF_INTERFACE,
     CONF_CONTROL_MODE,
     CONTROL_MODE_ALWAYS,
     CONTROL_MODE_FOLLOW_STATUS,
@@ -73,6 +74,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self.host = None
         self._discovered_name = ""
         self._discovered_model = ""
+        self._discovered_interface: str | None = None
 
     @callback
     def _show_setup_form(
@@ -95,6 +97,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         errors = {}
         if user_input is not None:
+            api: ESPSomfyAPI | None = None
             try:
                 if not is_host_valid(user_input.get(CONF_HOST, "")):
                     raise InvalidHost
@@ -102,7 +105,10 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 api = ESPSomfyAPI(self.hass, 0, user_input)
                 await api.discover()
                 await self.async_set_unique_id(f"espsomfy_{api.server_id}")
-                self._abort_if_unique_id_configured(updates={CONF_HOST: self.host})
+                updates: dict[str, Any] = {CONF_HOST: self.host}
+                if api.interface:
+                    updates[CONF_INTERFACE] = api.interface
+                self._abort_if_unique_id_configured(updates=updates)
                 await api.login(
                     {
                         "username": user_input.get(CONF_USERNAME, ""),
@@ -110,23 +116,34 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         "pin": user_input.get(CONF_PIN, ""),
                     }
                 )
+                entry_data = dict(user_input)
+                if api.interface:
+                    entry_data[CONF_INTERFACE] = api.interface
                 return self.async_create_entry(
                     title=api.deviceName,
                     description=f"ESPSomfy RTS {api.server_id}",
-                    data=user_input,
+                    data=entry_data,
                     options={CONF_CONTROL_MODE: DEFAULT_CONTROL_MODE},
                 )
             except InvalidHost:
                 errors[CONF_HOST] = "wrong_host"
-            except (ConnectionError, aiohttp.ClientError, TimeoutError):
+            except (ConnectionError, aiohttp.ClientError, TimeoutError, OSError) as err:
                 # aiohttp errors are not ConnectionError subclasses; without
                 # these an unreachable host showed "Unknown error".
+                _LOGGER.debug(
+                    "ESPSomfy RTS connection failed for %s: %s",
+                    user_input.get(CONF_HOST, ""),
+                    err,
+                )
                 errors["base"] = "cannot_connect"
             except (DiscoveryError, KeyError, ValueError):
                 # Not an ESPSomfy device: bad JSON or missing serverId/model.
                 errors[CONF_HOST] = "discovery_error"
             except LoginError as ex:
                 errors[ex.args[0]] = ex.args[1]
+            finally:
+                if api is not None:
+                    await api.async_close()
         return self._show_setup_form(user_input=user_input, errors=errors)
 
     async def async_step_zeroconf(
@@ -157,19 +174,28 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             DiscoveryError,
             aiohttp.ClientError,
             TimeoutError,
+            OSError,
             KeyError,
             ValueError,
         ):
             return self.async_abort(reason="no_devices_found")
+        finally:
+            await api.async_close()
         return await self._async_handle_discovery(
             host=host,
             server_id=api.server_id or "",
             name=api.deviceName or host,
             model=api.model or "",
+            interface=api.interface,
         )
 
     async def _async_handle_discovery(
-        self, host: str, server_id: str, name: str, model: str
+        self,
+        host: str,
+        server_id: str,
+        name: str,
+        model: str,
+        interface: str | None = None,
     ) -> ConfigFlowResult:
         """Shared zeroconf/SSDP handling: dedupe by serverId, follow host changes."""
         # The server id is the ESP32 chip id; the unique id contains it, so a
@@ -178,6 +204,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self.host = host
         self._discovered_name = name
         self._discovered_model = model
+        self._discovered_interface = interface
         if not self.server_id:
             # Without a serverId every such device would share the unique id
             # "espsomfy_" and rewrite each other's host.
@@ -201,19 +228,32 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             existing is not None
             and pinned_key
             and existing.data.get(CONF_HOST) != host
-            and not await ESPSomfyAPI(self.hass, 0, {CONF_HOST: host}).verify_identity(
-                pinned_key, self.server_id
-            )
         ):
-            _LOGGER.warning(
-                "Ignoring ESPSomfy RTS announcement for %s from %s: the host "
-                "could not prove it is the paired hub",
-                existing.title,
-                host,
-            )
-            self._abort_if_unique_id_configured()
+            verify_data: dict[str, Any] = {CONF_HOST: host}
+            if interface or existing.data.get(CONF_INTERFACE):
+                verify_data[CONF_INTERFACE] = interface or existing.data.get(
+                    CONF_INTERFACE
+                )
+            verify_api = ESPSomfyAPI(self.hass, 0, verify_data)
+            try:
+                verified = await verify_api.verify_identity(
+                    pinned_key, self.server_id
+                )
+            finally:
+                await verify_api.async_close()
+            if not verified:
+                _LOGGER.warning(
+                    "Ignoring ESPSomfy RTS announcement for %s from %s: the host "
+                    "could not prove it is the paired hub",
+                    existing.title,
+                    host,
+                )
+                self._abort_if_unique_id_configured()
+        updates: dict[str, Any] = {CONF_HOST: host}
+        if interface:
+            updates[CONF_INTERFACE] = interface
         self._abort_if_unique_id_configured(
-            updates={CONF_HOST: host}, reload_on_update=True
+            updates=updates, reload_on_update=True
         )
         self.context.update(
             {
@@ -232,11 +272,12 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Confirm a discovered hub (zeroconf or SSDP)."""
         if user_input is not None:
+            entry_data: dict[str, Any] = {CONF_HOST: self.host}
+            if self._discovered_interface:
+                entry_data[CONF_INTERFACE] = self._discovered_interface
             return self.async_create_entry(
                 title=self._discovered_name,
-                data={
-                    CONF_HOST: self.host,
-                },
+                data=entry_data,
                 options={CONF_CONTROL_MODE: DEFAULT_CONTROL_MODE},
             )
 
@@ -265,6 +306,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 CONF_PIN: user_input.get(CONF_PIN, ""),
             }
             data = {**entry.data, **creds}
+            api: ESPSomfyAPI | None = None
             try:
                 api = ESPSomfyAPI(self.hass, 0, data)
                 await api.discover()
@@ -275,7 +317,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         "pin": creds[CONF_PIN],
                     }
                 )
-            except (ConnectionError, aiohttp.ClientError, TimeoutError):
+            except (ConnectionError, aiohttp.ClientError, TimeoutError, OSError):
                 errors["base"] = "cannot_connect"
             except (DiscoveryError, KeyError, ValueError):
                 errors["base"] = "discovery_error"
@@ -284,9 +326,16 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 field = ex.args[0] if ex.args[0] != CONF_HOST else "base"
                 errors[field] = ex.args[1]
             else:
+                if api.interface:
+                    data[CONF_INTERFACE] = api.interface
+                else:
+                    data.pop(CONF_INTERFACE, None)
                 self.hass.config_entries.async_update_entry(entry, data=data)
                 await self.hass.config_entries.async_reload(entry.entry_id)
                 return self.async_abort(reason="reauth_successful")
+            finally:
+                if api is not None:
+                    await api.async_close()
 
         data = entry.data if entry is not None else {}
         return self.async_show_form(
@@ -335,10 +384,19 @@ class ESPSomfyOptionsFlowHandler(config_entries.OptionsFlow):
         """Configure options for espsomfy_rts."""
         errors = {}
         if user_input is not None:
+            api: ESPSomfyAPI | None = None
             try:
                 if not is_host_valid(user_input[CONF_HOST]):
                     raise InvalidHost
-                api = ESPSomfyAPI(self.hass, 0, user_input)
+                probe_data = dict(user_input)
+                if (
+                    self._config_entry.data.get(CONF_INTERFACE)
+                    and user_input[CONF_HOST] == self._host
+                ):
+                    probe_data[CONF_INTERFACE] = self._config_entry.data[
+                        CONF_INTERFACE
+                    ]
+                api = ESPSomfyAPI(self.hass, 0, probe_data)
                 await api.discover()
                 await api.login(
                     {
@@ -363,6 +421,8 @@ class ESPSomfyOptionsFlowHandler(config_entries.OptionsFlow):
                     CONF_PASSWORD: user_input.get(CONF_PASSWORD, ""),
                     CONF_PIN: user_input.get(CONF_PIN, ""),
                 }
+                if api.interface:
+                    data[CONF_INTERFACE] = api.interface
                 # The user chose this host, so trust the key it reports
                 # (e.g. a replaced ESP32). docs/plans/device-identity.md
                 if api.identity_key:
@@ -376,7 +436,7 @@ class ESPSomfyOptionsFlowHandler(config_entries.OptionsFlow):
                 return self.async_create_entry(title="", data=options)
             except InvalidHost:
                 errors[CONF_HOST] = "wrong_host"
-            except (ConnectionError, aiohttp.ClientError, TimeoutError):
+            except (ConnectionError, aiohttp.ClientError, TimeoutError, OSError):
                 # aiohttp errors are not ConnectionError subclasses; without
                 # these an unreachable host showed "Unknown error".
                 errors["base"] = "cannot_connect"
@@ -385,6 +445,9 @@ class ESPSomfyOptionsFlowHandler(config_entries.OptionsFlow):
                 errors[CONF_HOST] = "discovery_error"
             except LoginError as ex:
                 errors[ex.args[0]] = ex.args[1]
+            finally:
+                if api is not None:
+                    await api.async_close()
 
         return self.async_show_form(
             step_id="init",
